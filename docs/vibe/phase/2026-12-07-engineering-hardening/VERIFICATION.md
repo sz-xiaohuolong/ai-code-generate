@@ -21,7 +21,9 @@
 
 失败证据保留：`ui-latency-candidate.log` 中的拒绝场景曾失败，诊断证明测试 filter 提前返回而缺少 CORS 响应头；只修测试夹具后单跑及最终完整运行通过。`ui-navigation-red.log` 复现往返导航后错误自动重试，`ui-navigation-green.log` 及最终完整运行证明修复；`handoff-review-red.log` 保留内存旧值复现。未修改生产 CORS 或 S1 安全边界。
 
-本轮独立 MySQL 端口为 56085，数据目录仍在当前证据目录；原业务服务和数据库未停止或修改。最终清理与代码同步回执在下方交付状态追加，不覆盖上一轮记录。
+本轮独立 MySQL 端口为 56085，全部检查后已核对 PID 的数据目录并关闭该实例，测试端口 56085／56086 已释放；数据和证据保留，详见 `cleanup-followup.json`。原业务服务和数据库未停止或修改。
+
+增量实现提交 `bb2511a4cc77542bd75d42affd84f0b1429cf849` 已正常推送 `origin/main` 并核对完整远端哈希一致，回执为 `code-push-followup.log`、`code-sync-followup.json`；未部署。该提交后的文档回执另行提交同步，不修改受测实现。S1 隔离安排与 S2 真实调用预算的问题仍未获得用户答复，整体保持 PARTIAL，100 倍主目标尚未验收。
 
 ## 上一轮受控验证
 
