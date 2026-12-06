@@ -28,6 +28,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.OutputType;
@@ -103,6 +105,17 @@ class GenerationLatencyBrowserTest {
     private static List<String> submittedIds;
     private static CountDownLatch currentEntered;
     private static CountDownLatch currentRelease;
+    private enum StaleRead {
+        DETAIL("GET", "/app/get/vo"), HISTORY("POST", "/chatHistory/app/list/page/vo");
+        final String method;
+        final String endpoint;
+        StaleRead(String method, String endpoint) { this.method = method; this.endpoint = endpoint; }
+    }
+    private static StaleRead staleRead;
+    private static CountDownLatch staleReadEntered;
+    private static CountDownLatch staleReadRelease;
+    private static AtomicInteger pageReadCalls;
+    private static volatile boolean staleReadDelivered;
     @TempDir Path temporary;
 
     @Test @Timeout(value = 6, unit = TimeUnit.MINUTES)
@@ -235,6 +248,16 @@ class GenerationLatencyBrowserTest {
         checkSubmissionRecovery(Failure.NONE, true);
     }
 
+    @ParameterizedTest @EnumSource(StaleRead.class) @Timeout(90)
+    void latePageResponseCannotOverwriteTheNextVisitToTheSameApp(StaleRead read) throws Exception {
+        staleRead = read; staleReadEntered = new CountDownLatch(1); staleReadRelease = new CountDownLatch(1);
+        pageReadCalls = new AtomicInteger(); staleReadDelivered = false;
+        try { checkSubmissionRecovery(Failure.NONE, false); }
+        finally {
+            staleReadRelease.countDown(); staleRead = null; staleReadEntered = null; staleReadRelease = null; pageReadCalls = null;
+        }
+    }
+
     private void checkSubmissionRecovery(Failure failure, boolean deniedStorage) throws Exception {
         String url = System.getProperty("evaluation.test.mysql.url"); assertNotNull(url);
         assertTrue(url.startsWith("jdbc:mysql://127.0.0.1:"));
@@ -271,6 +294,7 @@ class GenerationLatencyBrowserTest {
                         currentRelease.countDown();
                         ((JavascriptExecutor) browser).executeScript("document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(arguments[0])", route);
                     }
+                    if (staleRead != null) checkLatePageResponse(browser, wait, runtime, parent, budget);
                     if (failure == Failure.REJECT) {
                         wait.until(driver -> driver.findElement(By.tagName("body")).getText().contains("受控首次提交被拒绝"));
                         assertEquals(1, submissionCalls.get(), "明确拒绝不能在导航后自动再提交");
@@ -303,7 +327,37 @@ class GenerationLatencyBrowserTest {
     }
 
     private Path recoveryEvidence(Failure failure, boolean deniedStorage) {
-        return OUTPUT.resolve("recovery-" + failure + (deniedStorage ? "-storage" : "") + (currentEntered != null ? "-navigation" : ""));
+        return OUTPUT.resolve("recovery-" + failure + (deniedStorage ? "-storage" : "") + (currentEntered != null ? "-navigation" : "")
+                + (staleRead != null ? "-late-" + staleRead : ""));
+    }
+
+    private void checkLatePageResponse(WebDriver browser, org.openqa.selenium.support.ui.FluentWait<WebDriver> wait, EvaluationRuntime runtime,
+                                       ApplicationContext parent, EvaluationBudget budget) throws Exception {
+        assertTrue(staleReadEntered.await(20, TimeUnit.SECONDS), "应已取得并暂存首次页面响应");
+        String originalRoute = URI.create(browser.getCurrentUrl()).getPath();
+        Long appId = Long.parseLong(originalRoute.substring(originalRoute.lastIndexOf('/') + 1));
+        App app = runtime.apps().getById(appId); app.setAppName("返回后的最新应用名"); assertTrue(runtime.apps().updateById(app));
+        var history = parent.getBean(ChatHistoryService.class);
+        history.saveMessage(appId, runtime.user().getId(), "返回前新增需求", "user");
+        history.saveMessage(appId, runtime.user().getId(), "返回后的最新历史回复", "ai");
+        App other = App.builder().appName("另一个应用").userId(runtime.user().getId()).initPrompt("已存在的另一个应用")
+                .codeGenType("html").generationMode("standard").build();
+        assertTrue(runtime.apps().save(other));
+        history.saveMessage(other.getId(), runtime.user().getId(), "已存在的另一个应用", "user");
+        history.saveMessage(other.getId(), runtime.user().getId(), "已有回复", "ai");
+        ((JavascriptExecutor) browser).executeScript("window.__staleReadNavigationStart=performance.now();document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(arguments[0])", "/app/chat/" + other.getId());
+        wait.until(driver -> driver.findElement(By.cssSelector("h1.app-name")).getText().equals("另一个应用"));
+        ((JavascriptExecutor) browser).executeScript("document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(arguments[0])", originalRoute);
+        wait.until(driver -> driver.findElement(By.cssSelector("h1.app-name")).getText().equals("返回后的最新应用名")
+                && driver.findElement(By.tagName("body")).getText().contains("返回后的最新历史回复"));
+        awaitPreview(browser, false, budget);
+        wait.until(driver -> ((Number) ((JavascriptExecutor) driver).executeScript("return performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname===arguments[0]).length", "/api" + staleRead.endpoint)).intValue() >= pageReadCalls.get() - 1);
+        staleReadRelease.countDown();
+        wait.until(driver -> Boolean.TRUE.equals(((JavascriptExecutor) driver).executeScript("return performance.getEntriesByType('resource').some(e=>new URL(e.name).pathname===arguments[0] && e.startTime<window.__staleReadNavigationStart)", "/api" + staleRead.endpoint)));
+        assertTrue(staleReadDelivered, "旧响应必须正常交付，不能由夹具超时假装已被忽略");
+        ((JavascriptExecutor) browser).executeAsyncScript("const done=arguments[arguments.length-1];requestAnimationFrame(()=>requestAnimationFrame(done))");
+        assertEquals("返回后的最新应用名", browser.findElement(By.cssSelector("h1.app-name")).getText(), "旧详情不能覆盖新访问的应用信息");
+        assertTrue(browser.findElement(By.tagName("body")).getText().contains("返回后的最新历史回复"), "旧历史不能覆盖返回后加载的新消息");
     }
 
     private void submit(WebDriver browser, WebElement button) {
@@ -393,6 +447,17 @@ class GenerationLatencyBrowserTest {
             var failures = servlet.addFilter("submissionFailure", (request, response, chain) -> {
                 var input = (HttpServletRequest) request;
                 var output = (HttpServletResponse) response;
+                if (staleRead != null && staleRead.method.equals(input.getMethod()) && input.getRequestURI().equals("/api" + staleRead.endpoint)
+                        && pageReadCalls.getAndIncrement() == 0) {
+                    var cached = new ContentCachingResponseWrapper(output);
+                    chain.doFilter(request, cached);
+                    output.setHeader("Cache-Control", "no-store"); output.flushBuffer();
+                    var release = staleReadRelease; staleReadEntered.countDown();
+                    try {
+                        if (!release.await(25, TimeUnit.SECONDS)) throw new IOException("受控旧页面响应未释放");
+                    } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException(error); }
+                    cached.copyBodyToResponse(); staleReadDelivered = true; return;
+                }
                 if (currentEntered != null && "GET".equals(input.getMethod()) && input.getRequestURI().endsWith("/app/generation/tasks/current")) {
                     var release = currentRelease;
                     currentEntered.countDown();

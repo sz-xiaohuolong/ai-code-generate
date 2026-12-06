@@ -231,11 +231,12 @@ const toChatMessage = (record: API.ChatHistoryVO): ChatMessage => {
 
 const loadAppInfo = async () => {
   const requestedAppId = appId.value
+  const epoch = hydrationEpoch
   if (!loginUserStore.isLogin) {
     await loginUserStore.fetchLoginUser()
   }
   const res = await getAppVoById({ id: requestedAppId as unknown as number })
-  if (disposed || appId.value !== requestedAppId) return
+  if (disposed || appId.value !== requestedAppId || epoch !== hydrationEpoch) return
   if (res.data.code === 0 && res.data.data) {
     appInfo.value = res.data.data
   } else {
@@ -248,6 +249,7 @@ const loadHistory = async (loadMore = false) => {
     return false
   }
   const requestedAppId = appId.value
+  const epoch = hydrationEpoch
   historyLoading.value = true
   try {
     const oldestMessage = oldestHistoryCursor(messages.value)
@@ -257,7 +259,7 @@ const loadHistory = async (loadMore = false) => {
       lastCreateTime: loadMore ? oldestMessage?.createTime : undefined,
       lastId: loadMore ? (oldestMessage?.id as unknown as number) : undefined,
     })
-    if (disposed || appId.value !== requestedAppId) return false
+    if (disposed || appId.value !== requestedAppId || epoch !== hydrationEpoch) return false
     if (res.data.code === 0 && res.data.data) {
       const records = res.data.data.records || []
       const historyMessages = records.map(toChatMessage)
@@ -277,7 +279,7 @@ const loadHistory = async (loadMore = false) => {
       return false
     }
   } finally {
-    historyLoading.value = false
+    if (!disposed && appId.value === requestedAppId && epoch === hydrationEpoch) historyLoading.value = false
   }
 }
 

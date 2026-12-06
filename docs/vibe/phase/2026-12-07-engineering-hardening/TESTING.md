@@ -57,7 +57,7 @@ cd ..
   -Devaluation.test.mysql.url='<隔离评测库 JDBC URL>' test
 ```
 
-完整运行包括 12 条业务测量和 4 项恢复检查。`generation.browser.cases=B01` 只限制业务测量，不排除恢复检查；只运行单个方法时使用 `-Dtest=GenerationLatencyBrowserTest#方法名`。对旧前端采集基线时，仅选择 `measuresBrowserSubmissionToVerifiedInteractivePreview` 方法，并去掉 `require-overlap`，避免用新行为要求阻止旧版测量。比较方法和结果见 [UI_MEASUREMENT.md](UI_MEASUREMENT.md)。
+完整运行包括 12 条业务测量和 6 项恢复检查，其中旧详情／历史迟到使用同一参数化方法展开为两个场景。`generation.browser.cases=B01` 只限制业务测量，不排除恢复检查；只运行单个方法时使用 `-Dtest=GenerationLatencyBrowserTest#方法名`。对旧前端采集基线时，仅选择 `measuresBrowserSubmissionToVerifiedInteractivePreview` 方法，并去掉 `require-overlap`，避免用新行为要求阻止旧版测量。比较方法和结果见 [UI_MEASUREMENT.md](UI_MEASUREMENT.md)。
 
 ## 固定输出任务性能
 
