@@ -12,7 +12,7 @@
 - 前端全部 27 项、类型／生产构建和修改文件 lint 通过，证据为 `stale-page-frontend-tests.log`、`stale-page-build.log`、`stale-page-lint.log`。工作台追踪浏览器另用当前构建重跑，1 项通过（`trace-browser-epoch.log`）。
 - 后端运行源码和数据库结构未修改，隔离存储检查复用上一轮未受影响的有效证据。源码差量及本轮独立构建保留于 `navigation-fix-source.tar.gz`、清单和 `latency-frontend-epoch/`，不覆盖原性能对比构建或报告。
 
-详细复现、夹具错误和参考检索的取舍见 [REVIEW.md](REVIEW.md)，本轮不新增稳定性能或真实供应商结论。生产 JAR 离线打包通过（`backend-package-epoch.log`）；重新启动的独立 MySQL 已核对 PID 与数据目录后正常关闭，测试端口释放，回执为 `cleanup-epoch.json`。远程同步在提交后补记。
+详细复现、夹具错误和参考检索的取舍见 [REVIEW.md](REVIEW.md)，本轮不新增稳定性能或真实供应商结论。生产 JAR 离线打包通过（`backend-package-epoch.log`）；重新启动的独立 MySQL 已核对 PID 与数据目录后正常关闭，测试端口释放，回执为 `cleanup-epoch.json`。实现 `e573214caa9f85b5868e8e8fa76ea244f17fac85` 已正常推送 `origin/main` 并核对完整哈希一致（`code-push-epoch.log`、`code-sync-epoch.json`），未部署；该同步回执的文档更新另行提交。
 
 ## 创建边界、生成矩阵与首次启动的追加验证
 
