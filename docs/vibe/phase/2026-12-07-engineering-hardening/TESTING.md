@@ -59,6 +59,12 @@ cd ..
 
 完整运行包括 12 条业务测量和 6 项恢复检查，其中旧详情／历史迟到使用同一参数化方法展开为两个场景。`generation.browser.cases=B01` 只限制业务测量，不排除恢复检查；只运行单个方法时使用 `-Dtest=GenerationLatencyBrowserTest#方法名`。对旧前端采集基线时，仅选择 `measuresBrowserSubmissionToVerifiedInteractivePreview` 方法，并去掉 `require-overlap`，避免用新行为要求阻止旧版测量。比较方法和结果见 [UI_MEASUREMENT.md](UI_MEASUREMENT.md)。
 
+知识开启的 12 条业务路径使用同一方法，额外传入 `-Dgeneration.browser.knowledge=true`，并将 JDBC 指向**新建空库** `generation_evaluation_kbui_<随机后缀>`。原 `EvaluationDatabase` 的五表白名单、用途标记和排他租约保持不变；取得租约后，测试才在这个一次性库执行已有的六张知识表建表语句。增加知识表后，该库会被原白名单拒绝再次打开，因此每次试跑都需新空库，不能复用普通评测库或指向业务库。
+
+此模式从受控已发布资料开始，真实执行知识存储、可用性／版本核对、检索结果选择、请求投影、来源 Controller、任务、构建、浏览器业务断言及来源界面；查询模型和向量服务返回受控，不访问本机 Ollama／Chroma 或真实供应商。`KnowledgeBrowserFixture` 核对代码生成、质检和工具续调收到固定 V1，图片规划未收到私有片段，正式历史未保存该片段，任务来源为 `SUBMITTED` 且能在界面展开。文档上传处理由已有专用测试覆盖，本组不把预置 READY 资料当作真实入库证明。
+
+推荐只选择上述业务方法，保留全部 12 用例、不传 `generation.browser.cases`。若知识模式下运行完整类，原知识关闭的 6 项恢复检查会明确跳过；这些检查应使用知识关闭模式另行运行，跳过不能计为通过。知识开启的耗时单列，不与此前关闭模式的前后样本混成提速结论。
+
 ## 固定输出任务性能
 
 ```bash

@@ -65,3 +65,11 @@ Ruling: 先消除新建流程的可观测串行等待 — 后台任务本来就�
 新增两个参数场景，分别暂存详情和历史的真实成功响应，在新一轮内容显示后才释放，明确核对旧响应正常交付且页面保留新应用名、新消息。修改前两项失败，修改后两项通过。完整浏览器类现为 7 项测试：一项遍历原有 12 条业务路径，其余 6 项覆盖原有四种恢复条件及这两个迟到响应场景，`ui-epoch-final.log` 全部通过，业务报告 `ui-epoch-final/report.json` 为 `complete=true`。
 
 本轮前端单独构建为 `latency-frontend-epoch/`，保留此前两份用于比较的构建。差量源码归档 `navigation-fix-source.tar.gz` 与逐文件摘要清单记录基准提交 `53d7f78`，结合该提交可恢复本次两份代码变化；归档 SHA-256 为 `8ecaf5ea2d94fbcdac86627f9cba92222b1b0f10eb5a4ed5f008db3bce0ca89c`。本轮为恢复行为回归，不新增稳定性能或真实供应商结论。
+
+## 知识开启矩阵的实际页面补验
+
+增加显式 `generation.browser.knowledge=true` 后，用新的 `generation_evaluation_kbui_*` 空库执行同一 B01～B12 数据集和真实页面流程。生产代码、既有运行器的知识禁用保护及五表白名单均未修改；测试取得排他租约后才在一次性专用库初始化已有知识表并接入真实知识存储、检索选择与来源 Controller。
+
+`ui-knowledge-final/report.json` 为 `complete=true`、`useKnowledge=true`，12 个场景的实际生成、构建、全部浏览器业务断言及参考资料界面均通过。每次查询和检索各一次，生成／质检／工具续调携带固定 V1，图片规划没有私有片段，正式历史未保存片段，来源为 `SUBMITTED`；报告逐行记录这些检查。
+
+此组从夹具准备的 READY 资料开始，生成、查询模型和向量返回仍受控；它补齐实际页面交付的知识开启覆盖，不证明真实语义相关性、供应商质量或真实入库。计时样本单列于本组报告，不与前面的知识关闭前后测量混算提速。源码归档 `knowledge-ui-source-final.tar.gz` 基于 `36645ad`，SHA-256 为 `0b9cfd23f794eb26f960433fc0965f9a0d17bab98e9d96e2e4caa32b0c353126`。

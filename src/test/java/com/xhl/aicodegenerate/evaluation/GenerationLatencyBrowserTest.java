@@ -98,7 +98,9 @@ class GenerationLatencyBrowserTest {
     private static final String API_BASE = System.getProperty("generation.browser.api-base", "http://127.0.0.1:18082/api");
     private static final Path FRONTEND = Path.of(System.getProperty("generation.browser.frontend.root", "ai-code-frontend/dist"));
     private static final Path OUTPUT = Path.of(System.getProperty("generation.browser.output", ".evidence/engineering-hardening-20261207/ui-latency"));
+    private static final boolean WITH_KNOWLEDGE = Boolean.getBoolean("generation.browser.knowledge");
     private static EvaluationRuntime activeRuntime;
+    private static KnowledgeBrowserFixture activeKnowledge;
     private enum Failure { NONE, REJECT, LOST_RESPONSE }
     private static Failure submissionFailure = Failure.NONE;
     private static AtomicInteger submissionCalls;
@@ -128,6 +130,7 @@ class GenerationLatencyBrowserTest {
         assertTrue(jdbcUrl.startsWith("jdbc:mysql://127.0.0.1:"));
         var configuration = EvaluationDatabaseConfig.from(Map.of("EVAL_JDBC_URL", jdbcUrl,
                 "EVAL_JDBC_USER", "root", "EVAL_JDBC_PASSWORD", ""));
+        if (WITH_KNOWLEDGE) assertTrue(configuration.schema().startsWith("generation_evaluation_kbui_"), "知识矩阵必须使用另建的一次性专用库");
         var dataset = EvaluationDataset.load(Path.of("evaluation")).freeze(temporary.resolve("inputs"));
         var business = dataset.cases().stream().filter(sample -> "business".equals(sample.category())).toList();
         String requested = System.getProperty("generation.browser.cases", "");
@@ -145,18 +148,32 @@ class GenerationLatencyBrowserTest {
         report.put("datasetDigest", dataset.datasetDigest());
         report.put("assertionDigest", dataset.assertionDigest());
         report.put("selectedCases", business.stream().map(EvaluationDataset.Case::caseId).filter(selected::contains).toList());
+        report.put("useKnowledge", WITH_KNOWLEDGE);
         report.put("limitations", List.of("固定模型与素材；不含真实供应商质量及等待", "会话为本地 Tomcat 会话；未启用生产 Redis Session 与 AOP 限流",
-                "每个场景一次，不能据此估计稳定 P95 或整体提速", "知识库关闭；知识开启组合另见矩阵的机制验证边界"));
+                "每个场景一次，不能据此估计稳定 P95 或整体提速", WITH_KNOWLEDGE
+                        ? "已发布资料与向量／查询模型返回受控；真实知识存储、检索选择、来源接口、构建与浏览器执行；不证明真实语义相关性"
+                        : "知识库关闭；知识开启组合另行显式运行"));
         report.put("measurements", measurements);
         var budget = new EvaluationBudget(200, Duration.ofMinutes(5));
         try (var database = EvaluationDatabase.open(configuration, Path.of("."))) {
+            if (WITH_KNOWLEDGE) {
+                Path migration = Path.of("sql/migrations/20261107_private_knowledge.sql");
+                var jdbc = new org.springframework.jdbc.core.JdbcTemplate(database.dataSource());
+                var statements = Arrays.stream(Files.readString(migration).split(";")).filter(sql -> !sql.isBlank()).toList();
+                assertEquals(6, statements.size());
+                for (String statement : statements) jdbc.execute(statement);
+                report.put("knowledgeMigrationDigest", EvaluationReport.fileDigest(migration));
+            }
             for (var sample : business) {
                 if (!selected.contains(sample.caseId())) continue;
+                var knowledge = WITH_KNOWLEDGE ? new KnowledgeBrowserFixture(database.dataSource(), sample.caseId()) : null;
+                var models = new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget);
                 try (var runtime = EvaluationRuntime.open(database.dataSource(), temporary.resolve(sample.caseId()),
-                        new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget), Duration.ofMinutes(1), false)) {
-                    activeRuntime = runtime;
+                        knowledge == null ? models : knowledge.models(models), Duration.ofMinutes(1), false)) {
+                    activeRuntime = runtime; activeKnowledge = knowledge;
                     ApplicationContext parent = (ApplicationContext) ReflectionTestUtils.getField(runtime, "context");
                     assertNotNull(parent);
+                    if (knowledge != null) knowledge.install(runtime, parent, budget);
                     runtime.user().setUserAvatar("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E");
                     assertTrue(parent.getBean(UserService.class).updateById(runtime.user()));
                     App initial = "modify".equals(sample.operation()) ? prepareInitial(runtime, parent, dataset, sample) : null;
@@ -175,10 +192,24 @@ class GenerationLatencyBrowserTest {
                             String input = initial == null ? "textarea[aria-label='描述你想创建的应用']" : "textarea[aria-label='向 AI 描述修改或新需求']";
                             WebElement textarea = wait.until(driver -> driver.findElements(By.cssSelector(input)).stream().filter(WebElement::isDisplayed).findFirst().orElse(null));
                             textarea.sendKeys(sample.prompt());
+                            if (WITH_KNOWLEDGE) {
+                                WebElement choice = browser.findElement(By.cssSelector(".knowledge-switch input"));
+                                assertFalse(choice.isSelected()); choice.click(); assertTrue(choice.isSelected());
+                            }
                             String action = initial == null ? "button[aria-label='开始生成']" : "button[aria-label='发送消息']";
                             WebElement submit = wait.until(driver -> driver.findElements(By.cssSelector(action)).stream()
                                     .filter(WebElement::isEnabled).filter(WebElement::isDisplayed).findFirst().orElse(null));
                             submit(browser, submit);
+                            if (WITH_KNOWLEDGE) {
+                                wait.until(driver -> URI.create(driver.getCurrentUrl()).getPath().startsWith("/app/chat/"));
+                                Long submittedApp = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
+                                GenerationTask terminal = wait.until(driver -> {
+                                    GenerationTask value = runtime.tasks().current(submittedApp, runtime.user());
+                                    return value != null && Set.of(TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED,
+                                            TaskStatus.TIMED_OUT, TaskStatus.INTERRUPTED).contains(value.getStatus()) ? value : null;
+                                });
+                                assertEquals(TaskStatus.SUCCEEDED, terminal.getStatus(), terminal.getMessage());
+                            }
                             Map<String, Object> ready = awaitPreview(browser, "vue_project".equals(sample.codeGenType()), budget);
                             Long appId = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
                             App app = runtime.apps().getById(appId);
@@ -186,6 +217,7 @@ class GenerationLatencyBrowserTest {
                             assertEquals(sample.codeGenType(), app.getCodeGenType());
                             GenerationTask task = runtime.tasks().current(appId, runtime.user());
                             assertEquals(TaskStatus.SUCCEEDED, task.getStatus(), task.getMessage());
+                            assertEquals(WITH_KNOWLEDGE, Boolean.TRUE.equals(task.getUseKnowledge()));
                             assertTrue(ready.get("previewPath").toString().contains("v_" + task.getId() + "_"));
                             assertTrue(((Number) ready.get("readyMs")).doubleValue() > 0);
                             assertEquals(1, ((Number) ready.get("taskRequestCount")).intValue(), "正常提交只发送一次任务创建请求");
@@ -210,6 +242,16 @@ class GenerationLatencyBrowserTest {
                             row.put("codeGenType", sample.codeGenType()); row.put("operation", sample.operation());
                             row.putAll(ready); row.put("taskDurationMs", trace.getDurationMs()); row.put("browserVersion", ((ChromeDriver) browser).getCapabilities().getBrowserVersion());
                             row.put("businessChecks", checks); row.put("artifactDigest", TraceArtifacts.digest(runtime.workspace().published(appId, sample.codeGenType())));
+                            if (knowledge != null) {
+                                row.put("knowledge", knowledge.verify(runtime, task));
+                                browser.findElement(By.cssSelector("button.references-toggle")).click();
+                                WebElement reference = wait.until(driver -> driver.findElements(By.cssSelector(".reference-list button")).stream()
+                                        .filter(element -> element.getText().contains("资料已提供给生成模型")).findFirst().orElse(null));
+                                reference.click();
+                                wait.until(driver -> driver.findElements(By.cssSelector(".reference-detail pre")).stream()
+                                        .anyMatch(element -> element.getText().equals(knowledge.text())));
+                                row.put("knowledgeReferenceVisible", true);
+                            }
                             row.put("status", "PASS"); measurements.add(row);
                             Files.write(OUTPUT.resolve(sample.caseId() + ".png"), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
                             writeReport(report, measurements.size() == selected.size());
@@ -220,7 +262,7 @@ class GenerationLatencyBrowserTest {
                             throw error;
                         } finally { browser.quit(); }
                     } finally { backend.stop(); }
-                } finally { activeRuntime = null; }
+                } finally { activeRuntime = null; activeKnowledge = null; }
             }
         }
         assertEquals(selected.size(), measurements.size());
@@ -259,6 +301,7 @@ class GenerationLatencyBrowserTest {
     }
 
     private void checkSubmissionRecovery(Failure failure, boolean deniedStorage) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(WITH_KNOWLEDGE, "恢复检查使用原知识关闭夹具；知识矩阵独立运行");
         String url = System.getProperty("evaluation.test.mysql.url"); assertNotNull(url);
         assertTrue(url.startsWith("jdbc:mysql://127.0.0.1:"));
         var configuration = EvaluationDatabaseConfig.from(Map.of("EVAL_JDBC_URL", url, "EVAL_JDBC_USER", "root", "EVAL_JDBC_PASSWORD", ""));
@@ -440,6 +483,8 @@ class GenerationLatencyBrowserTest {
         factory.setAddress(InetAddress.getByName("127.0.0.1")); factory.setContextPath("/api");
         var server = factory.getWebServer(servlet -> {
             var context = new AnnotationConfigWebApplicationContext(); context.setParent(parent); context.register(WebConfig.class);
+            KnowledgeBrowserFixture knowledge = activeKnowledge;
+            if (knowledge != null) context.addBeanFactoryPostProcessor(beanFactory -> beanFactory.registerSingleton("knowledgeController", knowledge.controller(parent)));
             var dispatcher = servlet.addServlet("dispatcher", new DispatcherServlet(context));
             dispatcher.setAsyncSupported(true); dispatcher.setLoadOnStartup(1); dispatcher.addMapping("/");
             var requestId = servlet.addFilter("requestId", new CreationRequestIdFilter());
