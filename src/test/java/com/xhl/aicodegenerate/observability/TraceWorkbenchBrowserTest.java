@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.observability;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.sun.net.httpserver.HttpServer;
 import com.xhl.aicodegenerate.common.BaseResponse;
 import com.xhl.aicodegenerate.common.ResultUtils;
@@ -55,8 +57,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 真实前端构建、Cookie/CORS、追踪控制器及 MySQL；业务应用和任务入口仅使用隔离夹具。 */
+@EnabledIfSystemProperty(named = "trace.test.mysql.url", matches = ".+")
 class TraceWorkbenchBrowserTest {
-    private static final Path EVIDENCE = Path.of(".evidence/generation-observability-20261107");
+    private static final Path EVIDENCE = Path.of(System.getProperty("trace.test.evidence", ".evidence/generation-observability-20261107"));
+    private static final String API_BASE = System.getProperty("trace.test.api-base", "http://127.0.0.1:18081/api");
+    private static final Path FRONTEND_ROOT = Path.of(System.getProperty("trace.test.frontend.root", "ai-code-frontend/dist"));
+    private static String frontendOrigin;
     private static final String TASK = "20000000-0000-0000-0000-000000000001";
     private static GenerationTraceMapper roots;
     private static GenerationTraceStepMapper steps;
@@ -66,10 +72,11 @@ class TraceWorkbenchBrowserTest {
     private static volatile java.util.concurrent.CountDownLatch queryEntered;
 
     @Test void ownerHistoryPaginationDiagnosticsAndCrossOriginCookieAreUsable() throws Exception {
+        assertTrue(API_BASE.matches("http://127\\.0\\.0\\.1:[0-9]+/api"), "浏览器夹具只能访问独立 IPv4 测试端口");
         String url = System.getProperty("trace.test.mysql.url");
         assertNotNull(url, "必须显式指定隔离库");
         assertTrue(url.contains("/generation_trace_test"));
-        assertTrue(Files.isRegularFile(Path.of("ai-code-frontend/dist/index.html")), "先执行前端构建");
+        assertTrue(Files.isRegularFile(FRONTEND_ROOT.resolve("index.html")), "先执行前端构建");
         var dataSource = new DriverManagerDataSource(url, "root", "");
         var jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("CREATE TABLE IF NOT EXISTS app(id BIGINT PRIMARY KEY,userId BIGINT NOT NULL,isDelete TINYINT NOT NULL DEFAULT 0)");
@@ -116,14 +123,16 @@ class TraceWorkbenchBrowserTest {
             Path chrome = Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
             if (Files.isRegularFile(chrome)) options.setBinary(chrome.toFile());
             browser = new ChromeDriver(options);
+            Files.createDirectories(EVIDENCE);
             browser.manage().timeouts().scriptTimeout(Duration.ofSeconds(8));
             login(browser, 9);
-            browser.get("http://localhost:23317/");
-            awaitText(browser, "用自然语言");
-            Object header = ((JavascriptExecutor) browser).executeAsyncScript("const done=arguments[arguments.length-1];fetch('http://localhost:8123/api/app/add',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>done(r.headers.get('X-Request-Id'))).catch(e=>done('fetch-failed'));");
+            browser.get(frontendOrigin + "/");
+            new WebDriverWait(browser, Duration.ofSeconds(10)).until(driver ->
+                    !driver.findElements(By.cssSelector("textarea[aria-label='描述你想创建的应用']")).isEmpty());
+            Object header = ((JavascriptExecutor) browser).executeAsyncScript("const done=arguments[arguments.length-1];fetch('" + API_BASE + "/app/add',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>done(r.headers.get('X-Request-Id'))).catch(e=>done('fetch-failed'));");
             assertNotNull(header, "带 Cookie 的跨域请求必须能读取创建请求编号");
             assertTrue(header.toString().matches("[a-f0-9-]{36}"));
-            browser.get("http://localhost:23317/app/chat/7");
+            browser.get(frontendOrigin + "/app/chat/7");
             click(browser, "生成记录");
             awaitText(browser, "追踪不完整");
             awaitText(browser, "已知 12 Token · 1/2 次上报");
@@ -174,37 +183,47 @@ class TraceWorkbenchBrowserTest {
             });
             // 直接 HTTP 请求同时检查列表、任务、详情和步骤；管理员也没有他人追踪权限。
             login(browser, 10);
-            browser.get("http://localhost:23317/app/chat/7"); awaitText(browser, "追踪验收应用");
+            browser.get(frontendOrigin + "/app/chat/7"); awaitText(browser, "追踪验收应用");
             assertTrue(browser.findElements(By.xpath("//button[normalize-space(.)='生成记录']")).isEmpty());
             for (String path : List.of("?appId=7", "/by-task/" + TASK, "/" + current.traceId(), "/" + current.traceId() + "/steps", "/by-request/" + header)) {
-                Object code = ((JavascriptExecutor) browser).executeAsyncScript("const done=arguments[arguments.length-1];fetch('http://localhost:8123/api/app/traces'+arguments[0],{credentials:'include'}).then(r=>r.json()).then(r=>done(r.code));", path);
+                Object code = ((JavascriptExecutor) browser).executeAsyncScript("const done=arguments[arguments.length-1];fetch('" + API_BASE + "/app/traces'+arguments[0],{credentials:'include'}).then(r=>r.json()).then(r=>done(r.code));", path);
                 assertEquals(40101L, code);
             }
             login(browser, 9);
-            browser.get("http://localhost:23317/"); awaitText(browser, "用自然语言");
+            browser.get(frontendOrigin + "/");
+            new WebDriverWait(browser, Duration.ofSeconds(10)).until(driver ->
+                    !driver.findElements(By.cssSelector("textarea[aria-label='描述你想创建的应用']")).isEmpty());
             browser.findElement(By.cssSelector("textarea")).sendKeys("受控创建失败需求");
-            browser.findElement(By.cssSelector("button[aria-label='创建应用']")).click();
+            browser.findElement(By.cssSelector("button[aria-label='开始生成']")).click();
             awaitText(browser, "受控路由不可用"); awaitText(browser, "请求编号：");
             click(browser, "查看创建诊断"); awaitText(browser, "创建失败");
             assertTrue(browser.findElement(By.cssSelector(".creation-diagnostic")).getText().contains("受控路由不可用"));
             screenshot(browser, "t4-creation-diagnostic-mobile.png");
             assertFalse(browser.findElement(By.cssSelector(".trace-panel")).getText().contains("secret=hidden"));
             // 删除立即影响查询，不等待物理清理；页面清除已经显示的详情。
-            browser.get("http://localhost:23317/app/chat/7"); click(browser, "生成记录"); awaitText(browser, "追踪不完整");
+            browser.get(frontendOrigin + "/app/chat/7"); click(browser, "生成记录"); awaitText(browser, "追踪不完整");
             jdbc.update("UPDATE app SET isDelete=1 WHERE id=7");
             click(browser, "重新查询"); awaitText(browser, "应用删除后也不可查询");
             assertTrue(browser.findElements(By.cssSelector(".trace-steps > li")).isEmpty());
             Files.writeString(EVIDENCE.resolve("t4-browser-result.json"), "{\"cookieCors\":true,\"historyPagination\":22,\"stepPagination\":105,\"unknownUsage\":true,\"queryFailureRetainsSteps\":true,\"ownerOnly\":true,\"creationDiagnostic\":true,\"deletedDetailCleared\":true,\"mobileViewport\":390,\"mobileNoPanelOverflow\":true,\"staleResponseIgnored\":true,\"loadedPagesPollToTerminal\":true,\"modelMode\":\"fixture\"}\n");
         } finally {
+            try {
+                if (browser != null) {
+                    Files.writeString(EVIDENCE.resolve("last-page.html"), browser.getPageSource());
+                    Files.writeString(EVIDENCE.resolve("browser-console.log"), browser.manage().logs().get("browser").getAll().toString());
+                }
+            } catch (Exception error) { System.err.println("浏览器诊断保存失败：" + error.getClass().getSimpleName()); }
             if (delayedQuery != null) delayedQuery.countDown();
             delayedQuery = null;
-            if (browser != null) browser.quit();
-            if (frontend != null) frontend.stop(0);
-            if (server != null) server.stop();
+            try { if (browser != null) browser.quit(); }
+            finally {
+                if (frontend != null) frontend.stop(0);
+                if (server != null) server.stop();
+            }
         }
     }
 
-    private static void login(WebDriver browser, long user) { browser.get("http://localhost:8123/api/fixture/login?user=" + user); }
+    private static void login(WebDriver browser, long user) { browser.get(API_BASE + "/fixture/login?user=" + user); }
     private static void awaitText(WebDriver browser, String text) {
         new WebDriverWait(browser, Duration.ofSeconds(10)).until(d -> d.findElement(By.tagName("body")).getText().contains(text));
     }
@@ -219,7 +238,7 @@ class TraceWorkbenchBrowserTest {
         Files.write(EVIDENCE.resolve(name), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
     }
     private static WebServer startBackend() throws Exception {
-        var factory = new TomcatServletWebServerFactory(8123);
+        var factory = new TomcatServletWebServerFactory(java.net.URI.create(API_BASE).getPort());
         factory.setAddress(InetAddress.getByName("127.0.0.1")); factory.setContextPath("/api");
         var server = factory.getWebServer(servlet -> {
             var context = new AnnotationConfigWebApplicationContext(); context.register(WebConfig.class);
@@ -230,8 +249,8 @@ class TraceWorkbenchBrowserTest {
         server.start(); return server;
     }
     private static HttpServer startFrontend() throws Exception {
-        Path root = Path.of("ai-code-frontend/dist").toRealPath();
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 23317), 0);
+        Path root = FRONTEND_ROOT.toRealPath();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try {
                 Path file = root.resolve(exchange.getRequestURI().getPath().substring(1)).normalize();
@@ -243,7 +262,9 @@ class TraceWorkbenchBrowserTest {
                 byte[] bytes = Files.readAllBytes(file); exchange.sendResponseHeaders(200, bytes.length); exchange.getResponseBody().write(bytes);
             } finally { exchange.close(); }
         });
-        server.start(); return server;
+        server.start();
+        frontendOrigin = "http://127.0.0.1:" + server.getAddress().getPort();
+        return server;
     }
 
     @Configuration @EnableWebMvc @Import({CorsConfig.class, GenerationTraceController.class, GlobalExceptionHandler.class, FixtureController.class})

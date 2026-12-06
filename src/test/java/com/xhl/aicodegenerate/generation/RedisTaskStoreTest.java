@@ -50,6 +50,16 @@ class RedisTaskStoreTest {
                 () -> store.claim(task(101, UUID.randomUUID().toString())));
         assertEquals(first.getId(), store.latest(101L));
     }
+    @Test void executionCheckRequiresCurrentOwnerAndNoStopRequest() {
+        var first = task(107, UUID.randomUUID().toString()); store.claim(first);
+        assertTrue(store.canExecute(107L, first.getId()));
+        assertFalse(store.canExecute(107L, "其他任务"));
+        store.requestStop(first.getId());
+        assertFalse(store.canExecute(107L, first.getId()));
+        template.delete("generation:stop:" + first.getId());
+        template.delete("generation:owner:107");
+        assertFalse(store.canExecute(107L, first.getId()));
+    }
     @Test void onlyOwnerCanFinishOrPublishAndStopPreventsSuccess() {
         var first = task(102, UUID.randomUUID().toString()); store.claim(first);
         var stranger = task(102, UUID.randomUUID().toString()); stranger.setStatus(TaskStatus.SUCCEEDED);

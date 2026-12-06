@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.evaluation;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
+@EnabledIfSystemProperty(named = "evaluation.test.mysql.url", matches = ".+")
 class EvaluationMainTest {
     @TempDir Path temporary;
 

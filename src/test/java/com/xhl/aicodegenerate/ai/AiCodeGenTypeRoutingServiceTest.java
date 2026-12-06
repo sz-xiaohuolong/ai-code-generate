@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.ai;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.model.enums.CodeGenTypeEnum;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -8,6 +10,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 @Slf4j
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 public class AiCodeGenTypeRoutingServiceTest {
 
     @Resource

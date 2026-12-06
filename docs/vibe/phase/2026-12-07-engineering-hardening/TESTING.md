@@ -1,0 +1,73 @@
+# 验证入口与复现方法
+
+## 普通测试
+
+```bash
+./mvnw test
+cd ai-code-frontend
+npm test
+npm run build
+```
+
+后端普通测试不启动完整业务应用、不访问真实模型或图片供应商。需要隔离 MySQL 的测试，仅在显式传入相应地址时执行；真实 Chroma／Ollama 和固定输出性能实验也保留各自的开启参数。跳过的外部用例必须与通过数量分开报告。
+
+前端 `npm run build` 同时检查类型。ESLint 验证使用 `node_modules/.bin/eslint <本次文件>`，不运行全仓带 `--fix` 的命令覆盖其他改动。
+
+## 隔离数据库与浏览器
+
+数据库测试仍使用原有参数：
+
+| 参数 | 专用库 |
+|---|---|
+| `trace.test.mysql.url` | `generation_trace_test` |
+| `knowledge.test.mysql.url` | `knowledge_mvp_test` |
+| `evaluation.test.mysql.url` | `generation_evaluation` 或其专用随机后缀库 |
+| `engineering.test.mysql.url` | `engineering_hardening_test` |
+
+示例 URL 为 `jdbc:mysql://127.0.0.1:<临时端口>/generation_trace_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC`。测试会建表或清理夹具，必须使用独立测试实例，不能指向业务数据库。本轮使用新建的独立 MySQL 数据目录、随机端口和随机端口 Redis 进程，没有读取业务数据或修改业务库。
+
+工作台浏览器测试需要专门编译的前端和独立后端端口，避免 `localhost` 的 IPv4／IPv6 解析或已有服务影响结果。先选择空闲的 `<后端端口>`，例如：
+
+```bash
+cd ai-code-frontend
+VITE_API_BASE_URL=http://127.0.0.1:<后端端口>/api npm run build-only -- --outDir ../.evidence/engineering-hardening-20261207/frontend-fixture
+cd ..
+./mvnw -Dtest=TraceWorkbenchBrowserTest \
+  -Dtrace.test.mysql.url='<隔离测试库 JDBC URL>' \
+  -Dtrace.test.api-base=http://127.0.0.1:<后端端口>/api \
+  -Dtrace.test.frontend.root=.evidence/engineering-hardening-20261207/frontend-fixture \
+  -Dtrace.test.evidence=.evidence/engineering-hardening-20261207/trace-browser test
+```
+
+浏览器夹具前端自动选择空闲端口，保留 Cookie／CORS、分页、手机尺寸、旧查询迟到、删除和创建诊断的检查；失败时保存页面与控制台，退出时关闭自己的服务。不要停止或替换本机已有业务服务来让测试通过。
+
+`VITE_API_BASE_URL` 是构建时的公开地址配置，默认仍为 `http://localhost:8123/api`。修改后需要重新构建；其中不能放密钥。
+
+## 固定输出任务性能
+
+```bash
+./mvnw -Dtest=GenerationPerformanceTest \
+  -Dgeneration.benchmark=true \
+  -Dgeneration.benchmark.report=.evidence/engineering-hardening-20261207/task-candidate.json test
+
+python3 scripts/compare_task_performance.py \
+  .evidence/engineering-hardening-20261207/task-baseline.json \
+  .evidence/engineering-hardening-20261207/task-candidate.json \
+  --output .evidence/engineering-hardening-20261207/task-comparison.json
+
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_compare_task_performance.py -v
+```
+
+基准使用固定 10000 个片段、290000 字符，通过真实任务服务和独立 Redis 执行，断言结果、输出摘要和成功指针。每组 2 次预热、7 次有效样本；比较器检查输入规模、输出及 Java 版本，并拒绝缺失、非正数、无效或不足的样本。不能将这些数字当作模型或用户端到端耗时。
+
+基线源码和环境保存在当前证据目录的 `baseline-source.tar`、`baseline-environment.json`。跨代码版本复测应分别使用基线与候选源码，在相同环境运行同一基准；保留每轮原始报告，不挑选最快一轮作为最终结果。
+
+## 真实外部调用
+
+真实模型／图片和完整业务应用测试需要同时显式选择单个测试类及开启参数，例如：
+
+```bash
+./mvnw -Dtest=AiCodeGeneratorServiceTest -Dintegration.live=true test
+```
+
+这会使用本机业务配置并可能产生费用；该命令仅作维护者操作入口，本轮未执行。需要真实质量或端到端耗时验收时，优先按架构复核 S2 使用带实际出站预算的独立评测入口，不能开启整套真实测试冒充小额预算。

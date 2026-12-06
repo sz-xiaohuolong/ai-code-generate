@@ -42,5 +42,8 @@ public class ChatHistoryQueryRequest extends PageRequest implements Serializable
      */
     private LocalDateTime lastCreateTime;
 
+    /** 与创建时间配合使用，避免同一时间的消息跨页时遗漏。 */
+    private Long lastId;
+
     private static final long serialVersionUID = 1L;
 }

@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.langgraph4j.tools;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.langgraph4j.model.ImageCategoryEnum;
 import com.xhl.aicodegenerate.langgraph4j.model.ImageResource;
 import jakarta.annotation.Resource;
@@ -11,6 +13,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 class ImageSearchToolTest {
 
     @Resource

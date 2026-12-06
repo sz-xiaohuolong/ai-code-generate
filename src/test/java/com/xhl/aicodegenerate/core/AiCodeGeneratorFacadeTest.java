@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.core;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.ai.AppChatMemoryId;
 import com.xhl.aicodegenerate.model.enums.CodeGenTypeEnum;
 import jakarta.annotation.Resource;
@@ -14,6 +16,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 class AiCodeGeneratorFacadeTest {
 
     @Resource

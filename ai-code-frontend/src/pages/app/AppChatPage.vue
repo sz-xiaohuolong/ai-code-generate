@@ -23,27 +23,8 @@ import {
   EditOutlined,
   SyncOutlined,
 } from '@ant-design/icons-vue'
-import MarkdownIt from 'markdown-it'
-import hljs from 'highlight.js/lib/core'
-import xml from 'highlight.js/lib/languages/xml'
-import css from 'highlight.js/lib/languages/css'
-import javascript from 'highlight.js/lib/languages/javascript'
-import typescript from 'highlight.js/lib/languages/typescript'
-import json from 'highlight.js/lib/languages/json'
-import markdownLang from 'highlight.js/lib/languages/markdown'
-import 'highlight.js/styles/github-dark.css'
-
-hljs.registerLanguage('xml', xml)
-hljs.registerLanguage('html', xml)
-hljs.registerLanguage('vue', xml)
-hljs.registerLanguage('css', css)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('js', javascript)
-hljs.registerLanguage('typescript', typescript)
-hljs.registerLanguage('ts', typescript)
-hljs.registerLanguage('json', json)
-hljs.registerLanguage('markdown', markdownLang)
-hljs.registerLanguage('md', markdownLang)
+import MessageMarkdown from '@/components/MessageMarkdown.vue'
+import { oldestHistoryCursor } from '@/utils/chatHistoryCursor'
 import {
   deleteApp,
   deleteAppByAdmin,
@@ -81,6 +62,7 @@ import {
   applyTaskSnapshot,
   prepareTaskSubmission,
   isTaskActive,
+  isStaleTaskSnapshot,
   type GenerationTask,
   type TaskChatMessage,
 } from '@/utils/generationTask'
@@ -164,31 +146,6 @@ const scrollToBottom = () => {
       messagesContainerRef.value.scrollTop = messagesContainerRef.value.scrollHeight
     }
   })
-}
-
-const markdown = new MarkdownIt({
-  html: true,
-  linkify: true,
-  breaks: true,
-  typographer: true,
-  highlight(code, lang) {
-    if (lang && hljs.getLanguage(lang)) {
-      try {
-        return `<pre class="hljs"><code>${hljs.highlight(code, { language: lang }).value}</code></pre>`
-      } catch {
-        return ''
-      }
-    }
-    try {
-      return `<pre class="hljs"><code>${hljs.highlightAuto(code).value}</code></pre>`
-    } catch {
-      return ''
-    }
-  },
-})
-
-const renderMarkdown = (content: string) => {
-  return markdown.render(content || '')
 }
 
 const previewUrl = computed(() => {
@@ -289,11 +246,12 @@ const loadHistory = async (loadMore = false) => {
   const requestedAppId = appId.value
   historyLoading.value = true
   try {
-    const oldestMessage = messages.value[0]
+    const oldestMessage = oldestHistoryCursor(messages.value)
     const res = await listAppChatHistoryVoByPage({
       appId: requestedAppId as unknown as number,
       pageSize: 10,
       lastCreateTime: loadMore ? oldestMessage?.createTime : undefined,
+      lastId: loadMore ? (oldestMessage?.id as unknown as number) : undefined,
     })
     if (disposed || appId.value !== requestedAppId) return false
     if (res.data.code === 0 && res.data.data) {
@@ -320,6 +278,8 @@ const loadHistory = async (loadMore = false) => {
 }
 
 const closeStream = () => {
+  if (recoveryTimer) clearTimeout(recoveryTimer)
+  recoveryTimer = undefined
   if (eventSource) {
     eventSource.close()
     eventSource = null
@@ -329,7 +289,7 @@ const closeStream = () => {
 const receiveTask = (task: GenerationTask) => {
   if (disposed || String(task.appId) !== appId.value) return
   const previous = activeTask.value
-  if (previous?.id === task.id && previous.revision > task.revision) return
+  if (isStaleTaskSnapshot(previous, task)) return
   activeTask.value = task
   applyTaskSnapshot(messages.value, task)
   generating.value = isTaskActive(task.status)
@@ -351,26 +311,30 @@ const receiveTask = (task: GenerationTask) => {
 const subscribeTask = (id: string) => {
   closeStream()
   connectionLost.value = false
-  eventSource = new EventSource(generationEventsUrl(id), { withCredentials: true })
-  eventSource.addEventListener('task-snapshot', (event: MessageEvent) => {
+  const source = new EventSource(generationEventsUrl(id), { withCredentials: true })
+  eventSource = source
+  source.addEventListener('task-snapshot', (event: MessageEvent) => {
+    if (eventSource !== source) return
     try {
       receiveTask(JSON.parse(event.data) as GenerationTask)
     } catch {
       message.error('任务状态解析失败，请刷新恢复')
     }
   })
-  eventSource.onopen = () => {
+  source.onopen = () => {
+    if (eventSource !== source) return
     connectionLost.value = false
   }
-  eventSource.onerror = () => {
-    if (streamFinished || disposed) return
+  source.onerror = () => {
+    if (eventSource !== source || streamFinished || disposed) return
     connectionLost.value = true
     if (recoveryTimer) clearTimeout(recoveryTimer)
     recoveryTimer = setTimeout(async () => {
       try {
-        receiveTask(await getGenerationTask(id))
+        const task = await getGenerationTask(id)
+        if (eventSource === source) receiveTask(task)
       } catch (error) {
-        if (error instanceof TaskApiError) closeStream()
+        if (eventSource === source && error instanceof TaskApiError) closeStream()
       }
     }, 1000)
   }
@@ -1032,7 +996,7 @@ onBeforeUnmount(() => {
                     终止
                   </button>
                 </div>
-                <div class="markdown-body" v-html="renderMarkdown(item.content)" />
+                <MessageMarkdown :content="item.content" />
               </template>
 
               <!-- 普通用户输入 -->

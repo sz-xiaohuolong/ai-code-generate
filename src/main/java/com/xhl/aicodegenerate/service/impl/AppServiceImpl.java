@@ -13,7 +13,6 @@ import com.xhl.aicodegenerate.ai.AppChatMemoryId;
 import com.xhl.aicodegenerate.ai.tools.ToolManager;
 import com.xhl.aicodegenerate.constant.AppConstant;
 import com.xhl.aicodegenerate.core.AiCodeGeneratorFacade;
-import com.xhl.aicodegenerate.core.builder.VueProjectBuilder;
 import com.xhl.aicodegenerate.core.handler.StreamHandlerExecutor;
 import com.xhl.aicodegenerate.entity.App;
 import com.xhl.aicodegenerate.entity.User;
@@ -89,8 +88,6 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     @Resource
     private com.xhl.aicodegenerate.service.AppScreenshotService appScreenshotService;
-
-    private final VueProjectBuilder vueProjectBuilder = new VueProjectBuilder();
 
     @Override
     public Long addApp(AppAddRequest appAddRequest, User loginUser) {
@@ -205,6 +202,15 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     @Override
     public AppVO getAppVO(App app) {
+        AppVO appVO = buildAppVO(app);
+        if (appVO != null && ObjUtil.isNotEmpty(app.getUserId())) {
+            User user = userService.getById(app.getUserId());
+            appVO.setUser(userService.getUserVO(user));
+        }
+        return appVO;
+    }
+
+    private AppVO buildAppVO(App app) {
         if (app == null) {
             return null;
         }
@@ -223,11 +229,6 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             } catch (Exception e) {
                 log.warn("自动补全应用 codeGenType 异常: {}", e.getMessage());
             }
-        }
-        Long userId = app.getUserId();
-        if (ObjUtil.isNotEmpty(userId)) {
-            User user = userService.getById(userId);
-            appVO.setUser(userService.getUserVO(user));
         }
         return appVO;
     }
@@ -251,7 +252,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
                 .collect(Collectors.toMap(User::getId, userService::getUserVO));
         //把每个 App 转成 AppVO，并设置用户信息
         return appList.stream().map(app -> {
-            AppVO appVO = getAppVO(app);
+            AppVO appVO = buildAppVO(app);
             UserVO userVO = userVOMap.get(app.getUserId());
             appVO.setUser(userVO);
             return appVO;

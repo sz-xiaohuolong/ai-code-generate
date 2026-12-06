@@ -123,6 +123,7 @@ declare namespace API {
     appId?: number
     userId?: number
     lastCreateTime?: string
+    lastId?: number
   }
 
   type ChatHistoryVO = {

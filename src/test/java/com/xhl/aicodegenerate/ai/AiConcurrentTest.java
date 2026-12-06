@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.ai;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.model.enums.CodeGenTypeEnum;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 @Slf4j
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 class AiConcurrentTest {
 
     private static final Duration COMPLETION_TIMEOUT = Duration.ofMinutes(2);

@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.ai;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.ai.model.HtmlCodeResult;
 import com.xhl.aicodegenerate.ai.model.MultiFileCodeResult;
 import com.xhl.aicodegenerate.core.AiCodeGeneratorFacade;
@@ -15,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 class AiCodeGeneratorServiceTest {
 
     @Resource

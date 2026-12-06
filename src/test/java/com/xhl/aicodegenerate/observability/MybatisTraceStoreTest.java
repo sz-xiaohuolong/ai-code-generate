@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.observability;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.entity.GenerationTrace;
 import com.xhl.aicodegenerate.mapper.GenerationTraceMapper;
 import com.xhl.aicodegenerate.mapper.GenerationTraceStepMapper;
@@ -24,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 使用显式指定的隔离 MySQL 验证真实 SQL、事务与删除竞态；不加载业务配置。 */
+@EnabledIfSystemProperty(named = "trace.test.mysql.url", matches = ".+")
 class MybatisTraceStoreTest {
     private static final Instant NOW = Instant.parse("2026-11-07T12:00:00Z");
     private JdbcTemplate jdbc;

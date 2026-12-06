@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.knowledge;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,6 +13,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 仅连接显式指定的隔离数据库，验证真实事务与权限边界。 */
+@EnabledIfSystemProperty(named = "knowledge.test.mysql.url", matches = ".+")
 class KnowledgeStoreTest {
     private KnowledgeStore store;
     private JdbcTemplate jdbc;

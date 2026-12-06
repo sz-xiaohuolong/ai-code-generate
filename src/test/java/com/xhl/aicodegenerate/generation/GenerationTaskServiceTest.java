@@ -31,6 +31,53 @@ class GenerationTaskServiceTest {
         return new GenerationTaskService(store, new GenerationWorkspace(store, temp.resolve("tasks"), temp.resolve("legacy")), apps, runner, budget);
     }
 
+    @Test void retryResetsOutputAndTerminalSnapshotKeepsEveryFragment() throws Exception {
+        try (var service = service((task, run, output, progress) -> {
+            output.accept("首次未通过的输出");
+            progress.accept(java.util.Map.of("id", "code_generator", "status", "running", "name", "重新生成"));
+            for (int i = 0; i < 1000; i++) output.accept("完整片段");
+        }, Duration.ofSeconds(10))) {
+            var task = service.start(401L, "重新生成", UUID.randomUUID().toString(), user);
+            var finished = awaitTerminal(service, task.getId());
+            assertEquals(TaskStatus.SUCCEEDED, finished.getStatus());
+            assertEquals("完整片段".repeat(1000), finished.getOutput());
+        }
+    }
+
+    @Test void outputLimitRejectsOverflowAndKeepsLastCompleteSnapshot() throws Exception {
+        String maximum = "字".repeat(1_000_000);
+        try (var service = service((task, run, output, progress) -> {
+            output.accept(maximum); output.accept("超限");
+        }, Duration.ofSeconds(10))) {
+            var task = service.start(401L, "输出上限", UUID.randomUUID().toString(), user);
+            var finished = awaitTerminal(service, task.getId());
+            assertEquals(TaskStatus.FAILED, finished.getStatus());
+            assertEquals(maximum, finished.getOutput());
+            assertTrue(finished.getMessage().contains("安全上限"));
+            assertNull(store.published(401L));
+        }
+    }
+
+    @Test void shutdownLeavesHistoryPendingWithoutUncaughtSchedulingError() throws Exception {
+        var entered = new CountDownLatch(1);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var worker = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        try (var service = service((task, run, output, progress) -> {
+            worker.set(Thread.currentThread());
+            Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> failure.set(error));
+            entered.countDown(); new CountDownLatch(1).await();
+        }, Duration.ofSeconds(10))) {
+            var task = service.start(401L, "服务关闭", UUID.randomUUID().toString(), user);
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            service.close();
+            worker.get().join(3000);
+            assertFalse(worker.get().isAlive());
+            assertNull(failure.get());
+            assertEquals(TaskStatus.INTERRUPTED, store.load(task.getId()).getStatus());
+            assertNotNull(store.historyTask(task.getId()));
+        }
+    }
+
     @Test void traceFollowsClaimCleanupAndCommitAndIsReusedAfterDisconnect() throws Exception {
         var roots = new java.util.concurrent.CopyOnWriteArrayList<com.xhl.aicodegenerate.entity.GenerationTrace>();
         var entered = new CountDownLatch(1);

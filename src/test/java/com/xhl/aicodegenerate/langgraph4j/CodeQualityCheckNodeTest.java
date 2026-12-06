@@ -37,4 +37,30 @@ class CodeQualityCheckNodeTest {
 
         Assertions.assertTrue(content.isBlank());
     }
+
+    @Test
+    void collectionDoesNotFollowSymbolicLinksOrIncludeDependencySource() throws Exception {
+        Files.writeString(tempDir.resolve("index.html"), "有效页面");
+        Path outside = Files.createTempFile("quality-outside-", ".vue");
+        try {
+            Files.writeString(outside, "项目外测试标记");
+            Files.createSymbolicLink(tempDir.resolve("linked.vue"), outside);
+            Files.createDirectories(tempDir.resolve("node_modules/nested"));
+            Files.writeString(tempDir.resolve("node_modules/nested/dependency.vue"), "依赖内部源码");
+            String content = CodeQualityCheckNode.readAndConcatenateCodeFiles(tempDir.toString());
+            Assertions.assertTrue(content.contains("有效页面"));
+            Assertions.assertFalse(content.contains("项目外测试标记"));
+            Assertions.assertFalse(content.contains("依赖内部源码"));
+        } finally { Files.deleteIfExists(outside); }
+    }
+
+    @Test
+    void qualityPayloadKeepsProjectConfigurationWithoutDependencyLockTree() throws Exception {
+        String content = CodeQualityCheckNode.readAndConcatenateCodeFiles("evaluation/fixtures/tasks/base");
+        System.out.println("真实 Vue 夹具的质检输入字符数：" + content.length());
+        Assertions.assertTrue(content.contains("## 文件: package.json"));
+        Assertions.assertTrue(content.contains("## 文件: src/App.vue"));
+        Assertions.assertTrue(content.contains("## 文件: vite.config.js"));
+        Assertions.assertFalse(content.contains("## 文件: package-lock.json"));
+    }
 }

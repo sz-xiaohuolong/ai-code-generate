@@ -81,7 +81,7 @@ public class GenerationTaskService implements AutoCloseable {
             return existing;
         }
         GenerationExecution execution = new GenerationExecution(task.getId(), workspace.taskRoot(appId, task.getId()), budget,
-                () -> store.owns(appId, task.getId()) && !store.stopRequested(task.getId()), app.getInitPrompt());
+                () -> store.canExecute(appId, task.getId()), app.getInitPrompt());
         if (useKnowledge) execution.requireKnowledge();
         if (traces != null && traces.isEnabled()) {
             execution.attachTrace(traces.startGeneration(task.getId(), appId, user.getId(), task.getGenerationMode(), task.getCodeGenType()));
@@ -91,7 +91,7 @@ public class GenerationTaskService implements AutoCloseable {
         execution.observe(value -> append(active, value), event -> progress(active, event));
         Thread worker = Thread.ofVirtual().name("generation-task-" + task.getId()).unstarted(() -> execute(active));
         active.worker = worker; running.put(task.getId(), active); worker.start();
-        return copy(task);
+        return snapshot(active);
     }
 
     public GenerationTask get(String id, User user) {
@@ -128,6 +128,8 @@ public class GenerationTaskService implements AutoCloseable {
     public Flux<GenerationTask> events(String id, User user) {
         get(id, user);
         return Flux.interval(Duration.ZERO, Duration.ofMillis(500))
+                .onBackpressureLatest()
+                .publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1)
                 .map(tick -> get(id, user))
                 .distinctUntilChanged(t -> t.getRevision() + ":" + t.getStatus())
                 .takeUntil(task -> task.getStatus().terminal());
@@ -181,13 +183,14 @@ public class GenerationTaskService implements AutoCloseable {
                 catch (RuntimeException error) {
                     synchronized (task) { task.setStatus(TaskStatus.STOPPING); task.setStage("正在停止");
                         task.setMessage("正在等待后台资源清理完成"); changed(active); }
-                    try { store.save(copy(task)); } catch (RuntimeException ignored) { }
+                    try { store.save(snapshot(active)); } catch (RuntimeException ignored) { }
                     java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
                     Thread.interrupted();
                 }
             }
             active.committing = true;
             synchronized (task) {
+                task.setOutput(active.output.toString());
                 active.execution.copyUsage(task);
                 task.setStatus(finalStatus); task.setStage(finalStatus == TaskStatus.SUCCEEDED ? "已完成" : "已结束");
                 task.setMessage(resultMessage); changed(active);
@@ -207,7 +210,10 @@ public class GenerationTaskService implements AutoCloseable {
                         try { runner.afterPublish(copy(task)); }
                         catch (RuntimeException error) { log.warn("任务 {} 发布后的封面更新失败：{}", task.getId(), error.getMessage()); }
                     }
-                    historyMonitor.execute(() -> recordHistory(task.getId()));
+                    try { historyMonitor.execute(() -> recordHistory(task.getId())); }
+                    catch (RejectedExecutionException error) {
+                        log.debug("服务正在关闭，任务 {} 的历史保留至下次补记", task.getId());
+                    }
                 }
             } finally {
                 finishTrace(active, committed);
@@ -225,9 +231,9 @@ public class GenerationTaskService implements AutoCloseable {
             if ("ai_response".equals(json.getStr("type"))) value = json.getStr("data", "");
         }
         synchronized (active.task) {
-            if (active.task.getOutput().length() + value.length() > 1_000_000)
+            if (value.length() > 1_000_000 - active.output.length())
                 throw new BusinessException(ErrorCode.OPERATION_ERROR, "生成输出超过任务安全上限");
-            active.task.setOutput(active.task.getOutput() + value); changed(active);
+            active.output.append(value); changed(active);
         }
     }
     private void progress(Running active, Map<String, Object> event) {
@@ -237,7 +243,9 @@ public class GenerationTaskService implements AutoCloseable {
             steps.removeIf(step -> Objects.equals(step.get("id"), id)); steps.add(new LinkedHashMap<>(event));
             active.task.setSteps(steps); active.task.setStage(String.valueOf(event.getOrDefault("name", "生成中")));
             active.task.setMessage(String.valueOf(event.getOrDefault("message", "正在执行")));
-            if ("code_generator".equals(id) && "running".equals(event.get("status"))) active.task.setOutput("");
+            if ("code_generator".equals(id) && "running".equals(event.get("status"))) {
+                active.output.setLength(0); active.task.setOutput("");
+            }
             if ("vue_repair".equals(id) && event.get("retryCount") instanceof Number count) active.task.setRepairCount(count.intValue());
             changed(active);
         }
@@ -266,6 +274,12 @@ public class GenerationTaskService implements AutoCloseable {
         trace.finish(committed ? active.task.getStatus().name() : "UNKNOWN");
     }
     private GenerationTask copy(GenerationTask task) { synchronized (task) { return JSONUtil.toBean(JSONUtil.toJsonStr(task), GenerationTask.class); } }
+    private GenerationTask snapshot(Running active) {
+        synchronized (active.task) {
+            active.task.setOutput(active.output.toString());
+            return copy(active.task);
+        }
+    }
     private void tick() {
         for (Running active : running.values()) {
             try {
@@ -275,7 +289,7 @@ public class GenerationTaskService implements AutoCloseable {
                 }
                 if (System.currentTimeMillis() >= active.task.getDeadlineAt()) { cancel(active, "已达到任务总时限"); continue; }
                 if (store.stopRequested(active.task.getId())) { recordStop(active); cancel(active, "用户主动停止"); continue; }
-                if (!active.committing && active.dirty.compareAndSet(true, false) && !store.save(copy(active.task))) cancel(active, "任务执行权已失效");
+                if (!active.committing && active.dirty.compareAndSet(true, false) && !store.save(snapshot(active))) cancel(active, "任务执行权已失效");
             } catch (RuntimeException error) { cancel(active, "任务状态存储不可用"); }
         }
     }
@@ -309,6 +323,7 @@ public class GenerationTaskService implements AutoCloseable {
     }
     private static final class Running {
         final GenerationTask task; final GenerationExecution execution; final AtomicBoolean dirty = new AtomicBoolean(true);
+        final StringBuilder output = new StringBuilder();
         final AtomicBoolean cancelDispatched = new AtomicBoolean();
         final AtomicBoolean stopRecorded = new AtomicBoolean();
         volatile boolean committing;
