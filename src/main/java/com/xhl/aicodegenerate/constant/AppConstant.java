@@ -2,6 +2,9 @@ package com.xhl.aicodegenerate.constant;
 
 public interface AppConstant {
 
+    /** 应用创建和代码生成共用的需求长度上限。 */
+    int MAX_GENERATION_PROMPT_LENGTH = 20_000;
+
     /**
      * 精选应用的优先级
      */

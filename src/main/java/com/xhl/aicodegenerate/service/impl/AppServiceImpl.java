@@ -101,6 +101,8 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         ThrowUtils.throwIf(loginUser == null || loginUser.getId() == null, ErrorCode.NOT_LOGIN_ERROR);
         String initPrompt = appAddRequest.getInitPrompt();
         ThrowUtils.throwIf(StrUtil.isBlank(initPrompt), ErrorCode.PARAMS_ERROR, "初始化 prompt 不能为空");
+        ThrowUtils.throwIf(initPrompt.length() > AppConstant.MAX_GENERATION_PROMPT_LENGTH,
+                ErrorCode.PARAMS_ERROR, "初始化需求不能超过 20000 字符");
         GenerationModeEnum mode = GenerationModeEnum.resolve(appAddRequest.getGenerationMode());
         var trace = generationTraceRecorder == null ? null
                 : generationTraceRecorder.startCreation(requestId, loginUser.getId(), mode.getValue());
@@ -110,7 +112,9 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             BeanUtil.copyProperties(appAddRequest, app);
             app.setUserId(loginUser.getId());
             app.setGenerationMode(mode.getValue());
-            app.setAppName(initPrompt.substring(0, Math.min(initPrompt.length(), 12)));
+            int appNameLength = Math.min(initPrompt.codePointCount(0, initPrompt.length()), 12);
+            int appNameEnd = initPrompt.offsetByCodePoints(0, appNameLength);
+            app.setAppName(initPrompt.substring(0, appNameEnd));
             CodeGenTypeEnum selectedCodeGenType = trace == null
                     ? aiCodeGenTypeRoutingService.routeCodeGenType(initPrompt)
                     : aiCodeGenTypeRoutingService.routeCodeGenType(initPrompt, trace);

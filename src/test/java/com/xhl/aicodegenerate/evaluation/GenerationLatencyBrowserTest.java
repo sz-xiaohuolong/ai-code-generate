@@ -1,0 +1,490 @@
+package com.xhl.aicodegenerate.evaluation;
+
+import com.sun.net.httpserver.HttpServer;
+import com.xhl.aicodegenerate.config.CorsConfig;
+import com.xhl.aicodegenerate.config.JsonConfig;
+import com.xhl.aicodegenerate.constant.UserConstant;
+import com.xhl.aicodegenerate.controller.AppController;
+import com.xhl.aicodegenerate.controller.ChatHistoryController;
+import com.xhl.aicodegenerate.controller.GenerationTaskController;
+import com.xhl.aicodegenerate.controller.StaticResourceController;
+import com.xhl.aicodegenerate.controller.UserController;
+import com.xhl.aicodegenerate.entity.App;
+import com.xhl.aicodegenerate.entity.GenerationTrace;
+import com.xhl.aicodegenerate.exception.GlobalExceptionHandler;
+import com.xhl.aicodegenerate.generation.GenerationTask;
+import com.xhl.aicodegenerate.generation.TaskStatus;
+import com.xhl.aicodegenerate.core.builder.VueProjectBuilder;
+import com.xhl.aicodegenerate.observability.CreationRequestIdFilter;
+import com.xhl.aicodegenerate.observability.TraceArtifacts;
+import com.xhl.aicodegenerate.service.ChatHistoryService;
+import com.xhl.aicodegenerate.service.ProjectDownloadService;
+import com.xhl.aicodegenerate.service.UserService;
+import com.xhl.aicodegenerate.service.impl.ProjectDownloadServiceImpl;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.openqa.selenium.By;
+import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.OutputType;
+import org.openqa.selenium.PageLoadStrategy;
+import org.openqa.selenium.TakesScreenshot;
+import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebElement;
+import org.openqa.selenium.chrome.ChromeDriver;
+import org.openqa.selenium.chrome.ChromeOptions;
+import org.openqa.selenium.support.ui.WebDriverWait;
+import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.boot.web.server.WebServer;
+import org.springframework.boot.test.context.TestComponent;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.ResourceHttpMessageConverter;
+import org.springframework.http.converter.StringHttpMessageConverter;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.DispatcherServlet;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.springframework.web.util.ContentCachingRequestWrapper;
+import org.springframework.web.util.ContentCachingResponseWrapper;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 真实页面、MVC、任务和交付的点击到可用测量；模型固定，不读取业务配置或凭据。 */
+@EnabledIfSystemProperty(named = "generation.browser.measure", matches = "true")
+class GenerationLatencyBrowserTest {
+    private static final String API_BASE = System.getProperty("generation.browser.api-base", "http://127.0.0.1:18082/api");
+    private static final Path FRONTEND = Path.of(System.getProperty("generation.browser.frontend.root", "ai-code-frontend/dist"));
+    private static final Path OUTPUT = Path.of(System.getProperty("generation.browser.output", ".evidence/engineering-hardening-20261207/ui-latency"));
+    private static EvaluationRuntime activeRuntime;
+    private enum Failure { NONE, REJECT, LOST_RESPONSE }
+    private static Failure submissionFailure = Failure.NONE;
+    private static AtomicInteger submissionCalls;
+    private static List<String> submittedIds;
+    private static CountDownLatch currentEntered;
+    private static CountDownLatch currentRelease;
+    @TempDir Path temporary;
+
+    @Test @Timeout(value = 6, unit = TimeUnit.MINUTES)
+    void measuresBrowserSubmissionToVerifiedInteractivePreview() throws Exception {
+        submissionFailure = Failure.NONE; submissionCalls = null;
+        assertTrue(API_BASE.matches("http://127\\.0\\.0\\.1:[0-9]+/api"));
+        assertTrue(Files.isRegularFile(FRONTEND.resolve("index.html")), "必须先为独立 API 地址构建前端夹具");
+        String jdbcUrl = System.getProperty("evaluation.test.mysql.url");
+        assertNotNull(jdbcUrl, "必须显式指定独立评测 MySQL");
+        assertTrue(jdbcUrl.startsWith("jdbc:mysql://127.0.0.1:"));
+        var configuration = EvaluationDatabaseConfig.from(Map.of("EVAL_JDBC_URL", jdbcUrl,
+                "EVAL_JDBC_USER", "root", "EVAL_JDBC_PASSWORD", ""));
+        var dataset = EvaluationDataset.load(Path.of("evaluation")).freeze(temporary.resolve("inputs"));
+        var business = dataset.cases().stream().filter(sample -> "business".equals(sample.category())).toList();
+        String requested = System.getProperty("generation.browser.cases", "");
+        Set<String> selected = requested.isBlank() ? business.stream().map(EvaluationDataset.Case::caseId).collect(java.util.stream.Collectors.toSet())
+                : Set.copyOf(Arrays.asList(requested.split(",")));
+        assertFalse(selected.isEmpty());
+        assertTrue(business.stream().map(EvaluationDataset.Case::caseId).toList().containsAll(selected), "只允许固定业务用例");
+        Files.createDirectories(OUTPUT);
+        var report = new LinkedHashMap<String, Object>();
+        var measurements = new ArrayList<Map<String, Object>>();
+        report.put("scope", "受控模型下，从实际页面提交到已发布预览可交互；不是供应商实测或提速比较");
+        report.put("source", EvaluationProvenance.source(Path.of(".")));
+        report.put("environment", EvaluationProvenance.environment(Path.of(".")));
+        report.put("frontendDigest", TraceArtifacts.digest(FRONTEND));
+        report.put("datasetDigest", dataset.datasetDigest());
+        report.put("assertionDigest", dataset.assertionDigest());
+        report.put("selectedCases", business.stream().map(EvaluationDataset.Case::caseId).filter(selected::contains).toList());
+        report.put("limitations", List.of("固定模型与素材；不含真实供应商质量及等待", "会话为本地 Tomcat 会话；未启用生产 Redis Session 与 AOP 限流",
+                "每个场景一次，不能据此估计稳定 P95 或整体提速", "知识库关闭；知识开启组合另见矩阵的机制验证边界"));
+        report.put("measurements", measurements);
+        var budget = new EvaluationBudget(200, Duration.ofMinutes(5));
+        try (var database = EvaluationDatabase.open(configuration, Path.of("."))) {
+            for (var sample : business) {
+                if (!selected.contains(sample.caseId())) continue;
+                try (var runtime = EvaluationRuntime.open(database.dataSource(), temporary.resolve(sample.caseId()),
+                        new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget), Duration.ofMinutes(1), false)) {
+                    activeRuntime = runtime;
+                    ApplicationContext parent = (ApplicationContext) ReflectionTestUtils.getField(runtime, "context");
+                    assertNotNull(parent);
+                    runtime.user().setUserAvatar("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E");
+                    assertTrue(parent.getBean(UserService.class).updateById(runtime.user()));
+                    App initial = "modify".equals(sample.operation()) ? prepareInitial(runtime, parent, dataset, sample) : null;
+                    WebServer backend = startBackend(parent);
+                    try (var frontend = startFrontend()) {
+                        WebDriver browser = browser();
+                        try {
+                            browser.get(API_BASE + "/fixture/login");
+                            String location = initial == null ? "/" : "/app/chat/" + initial.getId();
+                            browser.get(frontend.origin() + location);
+                            if (initial == null) {
+                                ((JavascriptExecutor) browser).executeScript("localStorage.setItem('ai-code-new-app-mode',arguments[0])", sample.generationMode());
+                                browser.navigate().refresh();
+                            }
+                            var wait = new WebDriverWait(browser, Duration.ofSeconds(45)).pollingEvery(Duration.ofMillis(20));
+                            String input = initial == null ? "textarea[aria-label='描述你想创建的应用']" : "textarea[aria-label='向 AI 描述修改或新需求']";
+                            WebElement textarea = wait.until(driver -> driver.findElements(By.cssSelector(input)).stream().filter(WebElement::isDisplayed).findFirst().orElse(null));
+                            textarea.sendKeys(sample.prompt());
+                            String action = initial == null ? "button[aria-label='开始生成']" : "button[aria-label='发送消息']";
+                            WebElement submit = wait.until(driver -> driver.findElements(By.cssSelector(action)).stream()
+                                    .filter(WebElement::isEnabled).filter(WebElement::isDisplayed).findFirst().orElse(null));
+                            submit(browser, submit);
+                            Map<String, Object> ready = awaitPreview(browser, "vue_project".equals(sample.codeGenType()), budget);
+                            Long appId = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
+                            App app = runtime.apps().getById(appId);
+                            assertEquals(sample.generationMode(), app.getGenerationMode());
+                            assertEquals(sample.codeGenType(), app.getCodeGenType());
+                            GenerationTask task = runtime.tasks().current(appId, runtime.user());
+                            assertEquals(TaskStatus.SUCCEEDED, task.getStatus(), task.getMessage());
+                            assertTrue(ready.get("previewPath").toString().contains("v_" + task.getId() + "_"));
+                            assertTrue(((Number) ready.get("readyMs")).doubleValue() > 0);
+                            assertEquals(1, ((Number) ready.get("taskRequestCount")).intValue(), "正常提交只发送一次任务创建请求");
+                            if (initial == null && Boolean.getBoolean("generation.browser.require-overlap")) {
+                                assertTrue(((Number) ready.get("taskRequestStartMs")).doubleValue() < ((Number) ready.get("routeMs")).doubleValue(),
+                                        "首次任务应与消失动画并行，不能等待工作台导航后才提交：" + ready);
+                            }
+                            browser.switchTo().frame(browser.findElement(By.cssSelector("iframe.preview-frame")));
+                            var checks = new ArrayList<EvaluationBrowser.Step>();
+                            var verifier = new EvaluationBrowser(Duration.ofSeconds(5));
+                            for (var check : dataset.assertions(sample).checks()) {
+                                var result = verifier.execute(browser, check, checks.size() + 1, budget);
+                                checks.add(result);
+                                assertEquals(EvaluationBrowser.Status.PASS, result.status(), sample.caseId() + ": " + result);
+                            }
+                            browser.switchTo().defaultContent();
+                            GenerationTrace trace = awaitTrace(runtime, () -> runtime.traces().byTask(task.getId()));
+                            assertEquals("SUCCEEDED", trace.getExecutionStatus());
+                            assertEquals("COMPLETE", trace.getRecordingStatus());
+                            var row = new LinkedHashMap<String, Object>();
+                            row.put("caseId", sample.caseId()); row.put("generationMode", sample.generationMode());
+                            row.put("codeGenType", sample.codeGenType()); row.put("operation", sample.operation());
+                            row.putAll(ready); row.put("taskDurationMs", trace.getDurationMs()); row.put("browserVersion", ((ChromeDriver) browser).getCapabilities().getBrowserVersion());
+                            row.put("businessChecks", checks); row.put("artifactDigest", TraceArtifacts.digest(runtime.workspace().published(appId, sample.codeGenType())));
+                            row.put("status", "PASS"); measurements.add(row);
+                            Files.write(OUTPUT.resolve(sample.caseId() + ".png"), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
+                            writeReport(report, measurements.size() == selected.size());
+                        } catch (Exception | AssertionError error) {
+                            Files.writeString(OUTPUT.resolve(sample.caseId() + "-page.html"), browser.getPageSource());
+                            Files.writeString(OUTPUT.resolve(sample.caseId() + "-console.log"), browser.manage().logs().get("browser").getAll().toString());
+                            writeReport(report, false);
+                            throw error;
+                        } finally { browser.quit(); }
+                    } finally { backend.stop(); }
+                } finally { activeRuntime = null; }
+            }
+        }
+        assertEquals(selected.size(), measurements.size());
+    }
+
+    @Test @Timeout(90)
+    void knownRejectionIsDisplayedOnceAndManualRetryUsesANewIntent() throws Exception {
+        checkSubmissionRecovery(Failure.REJECT, false);
+    }
+
+    @Test @Timeout(90)
+    void knownRejectionSurvivesNavigationBeforeCurrentReturns() throws Exception {
+        currentEntered = new CountDownLatch(1); currentRelease = new CountDownLatch(1);
+        try { checkSubmissionRecovery(Failure.REJECT, false); }
+        finally { currentRelease.countDown(); currentEntered = null; currentRelease = null; }
+    }
+
+    @Test @Timeout(90)
+    void lostResponseRecoversAcceptedTaskWithoutSubmittingAgain() throws Exception {
+        checkSubmissionRecovery(Failure.LOST_RESPONSE, false);
+    }
+
+    @Test @Timeout(90)
+    void deniedBrowserStorageStillKeepsOneSubmissionWithinThePageSession() throws Exception {
+        checkSubmissionRecovery(Failure.NONE, true);
+    }
+
+    private void checkSubmissionRecovery(Failure failure, boolean deniedStorage) throws Exception {
+        String url = System.getProperty("evaluation.test.mysql.url"); assertNotNull(url);
+        assertTrue(url.startsWith("jdbc:mysql://127.0.0.1:"));
+        var configuration = EvaluationDatabaseConfig.from(Map.of("EVAL_JDBC_URL", url, "EVAL_JDBC_USER", "root", "EVAL_JDBC_PASSWORD", ""));
+        var dataset = EvaluationDataset.load(Path.of("evaluation")).freeze(temporary.resolve("recovery-inputs"));
+        var sample = dataset.cases().stream().filter(item -> "B01".equals(item.caseId())).findFirst().orElseThrow();
+        var budget = new EvaluationBudget(20, Duration.ofMinutes(1));
+        submissionFailure = failure; submissionCalls = new AtomicInteger(); submittedIds = new CopyOnWriteArrayList<>();
+        try (var database = EvaluationDatabase.open(configuration, Path.of("."));
+             var runtime = EvaluationRuntime.open(database.dataSource(), temporary.resolve("recovery-runtime"),
+                     new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget), Duration.ofSeconds(30), false)) {
+            activeRuntime = runtime;
+            var parent = (ApplicationContext) ReflectionTestUtils.getField(runtime, "context"); assertNotNull(parent);
+            runtime.user().setUserAvatar("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E");
+            assertTrue(parent.getBean(UserService.class).updateById(runtime.user()));
+            WebServer backend = startBackend(parent);
+            try (var frontend = startFrontend()) {
+                WebDriver browser = browser();
+                try {
+                    browser.get(API_BASE + "/fixture/login"); browser.get(frontend.origin() + "/");
+                    var wait = new WebDriverWait(browser, Duration.ofSeconds(20)).pollingEvery(Duration.ofMillis(50));
+                    var input = wait.until(driver -> driver.findElements(By.cssSelector("textarea[aria-label='描述你想创建的应用']"))
+                            .stream().filter(WebElement::isDisplayed).findFirst().orElse(null));
+                    if (deniedStorage) ((JavascriptExecutor) browser).executeScript("Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new Error('受控存储不可用')}})");
+                    input.sendKeys(sample.prompt());
+                    var button = wait.until(driver -> driver.findElements(By.cssSelector("button[aria-label='开始生成']"))
+                            .stream().filter(WebElement::isEnabled).findFirst().orElse(null));
+                    submit(browser, button);
+                    if (currentEntered != null) {
+                        assertTrue(currentEntered.await(20, TimeUnit.SECONDS), "工作台应已发起 current 查询");
+                        String route = URI.create(browser.getCurrentUrl()).getPath();
+                        ((JavascriptExecutor) browser).executeScript("document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/')");
+                        wait.until(driver -> URI.create(driver.getCurrentUrl()).getPath().equals("/"));
+                        currentRelease.countDown();
+                        ((JavascriptExecutor) browser).executeScript("document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(arguments[0])", route);
+                    }
+                    if (failure == Failure.REJECT) {
+                        wait.until(driver -> driver.findElement(By.tagName("body")).getText().contains("受控首次提交被拒绝"));
+                        assertEquals(1, submissionCalls.get(), "明确拒绝不能在导航后自动再提交");
+                        Long appId = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
+                        assertNull(runtime.tasks().current(appId, runtime.user()));
+                        assertNull(((JavascriptExecutor) browser).executeScript("return localStorage.getItem(arguments[0])", "generation:pending:" + appId));
+                        var retry = browser.findElement(By.cssSelector("button.error-retry-btn"));
+                        submit(browser, retry);
+                    }
+                    awaitPreview(browser, false, budget);
+                    assertEquals(failure == Failure.REJECT ? 2 : 1, submissionCalls.get());
+                    assertEquals(submissionCalls.get(), submittedIds.size());
+                    if (failure == Failure.REJECT) assertNotEquals(submittedIds.get(0), submittedIds.get(1));
+                    Long appId = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
+                    var task = runtime.tasks().current(appId, runtime.user());
+                    assertEquals(TaskStatus.SUCCEEDED, task.getStatus());
+                    assertEquals(submittedIds.getLast(), task.getClientRequestId());
+                    Path evidence = recoveryEvidence(failure, deniedStorage); Files.createDirectories(evidence);
+                    Files.write(evidence.resolve("page.png"), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
+                    Files.writeString(evidence.resolve("result.json"), EvaluationReport.JSON.writeValueAsString(Map.of("failure", failure,
+                            "storageDenied", deniedStorage, "submissionCalls", submissionCalls.get(), "submittedIds", submittedIds, "taskId", task.getId(), "status", "PASS")));
+                } catch (Exception | AssertionError error) {
+                    Path evidence = recoveryEvidence(failure, deniedStorage); Files.createDirectories(evidence);
+                    Files.writeString(evidence.resolve("page.html"), browser.getPageSource());
+                    Files.writeString(evidence.resolve("console.log"), browser.manage().logs().get("browser").getAll().toString());
+                    throw error;
+                } finally { browser.quit(); }
+            } finally { backend.stop(); }
+        } finally { activeRuntime = null; submissionFailure = Failure.NONE; submissionCalls = null; submittedIds = null; }
+    }
+
+    private Path recoveryEvidence(Failure failure, boolean deniedStorage) {
+        return OUTPUT.resolve("recovery-" + failure + (deniedStorage ? "-storage" : "") + (currentEntered != null ? "-navigation" : ""));
+    }
+
+    private void submit(WebDriver browser, WebElement button) {
+        ((JavascriptExecutor) browser).executeScript("""
+            performance.clearResourceTimings();
+            const original=history.pushState.bind(history);
+            history.pushState=(...args)=>{
+              if(new URL(String(args[2]),location.href).pathname.startsWith('/app/chat/')) window.__generationRouteMs=performance.now();
+              return original(...args);
+            };
+            window.__generationSubmissionStart=performance.now();arguments[0].click();
+            """, button);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> awaitPreview(WebDriver browser, boolean vue, EvaluationBudget budget) {
+        return (Map<String, Object>) new WebDriverWait(browser, Duration.ofSeconds(45)).pollingEvery(Duration.ofMillis(20)).until(driver -> {
+            budget.checkActive();
+            return ((JavascriptExecutor) driver).executeScript("""
+                const f=document.querySelector('iframe.preview-frame');
+                if(!f || !f.contentDocument || !f.contentWindow.location.pathname.startsWith('/api/static/v_')) return null;
+                const d=f.contentDocument;
+                if(d.readyState!=='complete' || !d.body || !d.body.children.length) return null;
+                if(arguments[0] && !(d.querySelector('#app')?.__vue_app__)) return null;
+                const starts=performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname==='/api/app/generation/tasks');
+                return {readyMs:performance.now()-window.__generationSubmissionStart,previewPath:f.contentWindow.location.pathname,
+                  taskRequestCount:starts.length,taskRequestStartMs:starts[0]?.startTime-window.__generationSubmissionStart,
+                  routeMs:window.__generationRouteMs?window.__generationRouteMs-window.__generationSubmissionStart:null};
+                """, vue);
+        });
+    }
+
+    private App prepareInitial(EvaluationRuntime runtime, ApplicationContext context, EvaluationDataset dataset, EvaluationDataset.Case sample) throws IOException {
+        var app = App.builder().appName("修改前应用").userId(runtime.user().getId()).initPrompt(sample.initialPrompt())
+                .codeGenType(sample.codeGenType()).generationMode(sample.generationMode()).build();
+        assertTrue(runtime.apps().save(app));
+        Path initial = dataset.initialArtifact(sample);
+        Path destination = runtime.workspace().published(app.getId(), sample.codeGenType());
+        try (var paths = Files.walk(initial)) {
+            for (Path file : paths.toList()) {
+                Path target = destination.resolve(initial.relativize(file));
+                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(target);
+                else Files.write(target, Files.readAllBytes(file));
+            }
+        }
+        if ("vue_project".equals(sample.codeGenType())) assertTrue(context.getBean(VueProjectBuilder.class).buildDetailed(destination, null).success());
+        var history = context.getBean(ChatHistoryService.class);
+        history.saveMessage(app.getId(), runtime.user().getId(), sample.initialPrompt(), "user");
+        history.saveMessage(app.getId(), runtime.user().getId(), "生成已完成，交付检查通过。", "ai");
+        return app;
+    }
+
+    private GenerationTrace awaitTrace(EvaluationRuntime runtime, Supplier<GenerationTrace> query) throws InterruptedException {
+        long end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        GenerationTrace trace;
+        do {
+            runtime.recorder().awaitIdle(Duration.ofMillis(50)); trace = query.get();
+            if (trace != null && !"RUNNING".equals(trace.getExecutionStatus()) && !"COLLECTING".equals(trace.getRecordingStatus())) return trace;
+            TimeUnit.MILLISECONDS.sleep(20);
+        } while (System.nanoTime() < end);
+        fail("生成追踪未完整保存"); return null;
+    }
+
+    private void writeReport(Map<String, Object> report, boolean complete) throws IOException {
+        report.put("complete", complete);
+        Files.writeString(OUTPUT.resolve("report.json"), EvaluationReport.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+    }
+
+    private WebDriver browser() {
+        var options = new ChromeOptions();
+        options.addArguments("--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1280,800");
+        options.setPageLoadStrategy(PageLoadStrategy.EAGER);
+        Path chrome = Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        if (Files.isRegularFile(chrome)) options.setBinary(chrome.toFile());
+        return new ChromeDriver(options);
+    }
+
+    private WebServer startBackend(ApplicationContext parent) throws Exception {
+        var factory = new TomcatServletWebServerFactory(URI.create(API_BASE).getPort());
+        factory.setAddress(InetAddress.getByName("127.0.0.1")); factory.setContextPath("/api");
+        var server = factory.getWebServer(servlet -> {
+            var context = new AnnotationConfigWebApplicationContext(); context.setParent(parent); context.register(WebConfig.class);
+            var dispatcher = servlet.addServlet("dispatcher", new DispatcherServlet(context));
+            dispatcher.setAsyncSupported(true); dispatcher.setLoadOnStartup(1); dispatcher.addMapping("/");
+            var requestId = servlet.addFilter("requestId", new CreationRequestIdFilter());
+            requestId.setAsyncSupported(true); requestId.addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), false, "/*");
+            var failures = servlet.addFilter("submissionFailure", (request, response, chain) -> {
+                var input = (HttpServletRequest) request;
+                var output = (HttpServletResponse) response;
+                if (currentEntered != null && "GET".equals(input.getMethod()) && input.getRequestURI().endsWith("/app/generation/tasks/current")) {
+                    var release = currentRelease;
+                    currentEntered.countDown();
+                    try {
+                        if (!release.await(25, TimeUnit.SECONDS)) throw new IOException("受控 current 查询未释放");
+                    } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException(error); }
+                }
+                if (submissionCalls == null || !"POST".equals(input.getMethod()) || !input.getRequestURI().endsWith("/app/generation/tasks")) {
+                    chain.doFilter(request, response); return;
+                }
+                boolean first = submissionCalls.getAndIncrement() == 0;
+                if (first && submissionFailure == Failure.REJECT) {
+                    submittedIds.add(EvaluationReport.JSON.readTree(input.getInputStream()).get("clientRequestId").asText());
+                    output.setHeader("Access-Control-Allow-Origin", input.getHeader("Origin"));
+                    output.setHeader("Access-Control-Allow-Credentials", "true");
+                    output.setContentType("application/json;charset=UTF-8");
+                    output.getWriter().write("{\"code\":40000,\"message\":\"受控首次提交被拒绝\"}"); return;
+                }
+                var cachedInput = new ContentCachingRequestWrapper(input);
+                if (first && submissionFailure == Failure.LOST_RESPONSE) {
+                    var cachedOutput = new ContentCachingResponseWrapper(output);
+                    chain.doFilter(cachedInput, cachedOutput);
+                    submittedIds.add(EvaluationReport.JSON.readTree(cachedInput.getContentAsByteArray()).get("clientRequestId").asText());
+                    byte[] failed = "{\"code\":50000,\"message\":\"受控响应丢失\"}".getBytes(StandardCharsets.UTF_8);
+                    output.setStatus(503); output.setContentType("application/json;charset=UTF-8"); output.setContentLength(failed.length);
+                    output.getOutputStream().write(failed);
+                } else {
+                    chain.doFilter(cachedInput, output);
+                    submittedIds.add(EvaluationReport.JSON.readTree(cachedInput.getContentAsByteArray()).get("clientRequestId").asText());
+                }
+            });
+            failures.setAsyncSupported(true); failures.addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), false, "/*");
+        });
+        server.start(); return server;
+    }
+
+    private Frontend startFrontend() throws IOException {
+        Path root = FRONTEND.toRealPath();
+        HttpClient proxy = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0); server.setExecutor(workers);
+        server.createContext("/api/static/", exchange -> {
+            try {
+                URI target = URI.create(API_BASE.substring(0, API_BASE.length() - 4) + exchange.getRequestURI());
+                var response = proxy.send(HttpRequest.newBuilder(target).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+                try (var body = response.body()) {
+                    for (String header : List.of("Content-Type", "Location", "Cache-Control")) response.headers().firstValue(header).ifPresent(value -> exchange.getResponseHeaders().set(header, value));
+                    exchange.sendResponseHeaders(response.statusCode(), response.statusCode() >= 300 ? -1 : 0);
+                    if (response.statusCode() < 300) body.transferTo(exchange.getResponseBody());
+                }
+            } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            finally { exchange.close(); }
+        });
+        server.createContext("/", exchange -> {
+            try {
+                Path file = root.resolve(exchange.getRequestURI().getPath().substring(1)).normalize();
+                if (!file.startsWith(root)) { exchange.sendResponseHeaders(404, -1); return; }
+                if (!Files.isRegularFile(file)) file = root.resolve("index.html");
+                String name = file.getFileName().toString();
+                String type = name.endsWith(".js") ? "application/javascript" : name.endsWith(".css") ? "text/css"
+                        : name.endsWith(".svg") ? "image/svg+xml" : name.endsWith(".woff2") ? "font/woff2" : "text/html";
+                exchange.getResponseHeaders().set("Content-Type", type + ";charset=UTF-8");
+                exchange.sendResponseHeaders(200, Files.size(file)); Files.copy(file, exchange.getResponseBody());
+            } finally { exchange.close(); }
+        });
+        server.start(); return new Frontend(server, workers, proxy);
+    }
+
+    private record Frontend(HttpServer server, ExecutorService workers, HttpClient proxy) implements AutoCloseable {
+        String origin() { return "http://127.0.0.1:" + server.getAddress().getPort(); }
+        @Override public void close() { server.stop(0); workers.shutdownNow(); proxy.close(); }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false) @EnableWebMvc
+    @Import({CorsConfig.class, AppController.class, UserController.class, ChatHistoryController.class,
+            GenerationTaskController.class, StaticResourceController.class, GlobalExceptionHandler.class, SessionFixture.class})
+    static class WebConfig implements WebMvcConfigurer {
+        @Bean RestClient.Builder restClient() { return RestClient.builder(); }
+        @Bean ProjectDownloadService downloads() { return new ProjectDownloadServiceImpl(); }
+        @Override public void configureMessageConverters(List<HttpMessageConverter<?>> converters) {
+            converters.add(new StringHttpMessageConverter(StandardCharsets.UTF_8));
+            converters.add(new ResourceHttpMessageConverter());
+            var mapper = new JsonConfig().jacksonObjectMapper(new Jackson2ObjectMapperBuilder());
+            mapper.disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+            converters.add(new MappingJackson2HttpMessageConverter(mapper));
+        }
+    }
+
+    @TestComponent @RestController static class SessionFixture {
+        @GetMapping("/fixture/login") String login(HttpServletRequest request) {
+            request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, activeRuntime.user());
+            return "受控会话已建立";
+        }
+    }
+}

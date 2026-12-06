@@ -2,7 +2,28 @@
 
 当前状态：PARTIAL（整体范围）；当前授权内的兼容修复与受控工程验证通过，实现提交已同步。真实供应商耗时和安全隔离迁移尚未执行。
 
-## 最终受控验证
+## 创建边界、生成矩阵与首次启动的追加验证
+
+本轮补齐逐组合证据，修复创建时超限需求和应用名截断补充字符的问题；首页应用创建成功后立即提交首次任务，与原消失动画并行，工作台接续服务器或首页结果。独立审查发现的往返导航丢失明确拒绝、跨标签页内存覆盖新意图均已复现并修复，见 [REVIEW.md](REVIEW.md)。
+
+| 检查 | 当前结果 | 原始证据 |
+|---|---|---|
+| 默认 Maven 全套 | 348 通过、50 按条件跳过、0 失败／错误，总计 398 | `default-tests-followup.log` |
+| 隔离数据库／工作台浏览器 | 35 通过、0 失败／错误／跳过 | `explicit-database-followup.log`、`trace-browser-followup/` |
+| 页面主指标 | 旧、新前端各 12 业务路径通过；新版另有 4 项恢复检查通过 | `ui-{baseline,candidate}-final.log`、对应目录 `report.json` 与 `recovery-*/result.json` |
+| 前端全套 | 27 通过；类型／生产构建和修改文件 lint 通过 | `handoff-review-green.log`、`handoff-review-build.log`、`handoff-review-lint.log` |
+| 性能比较脚本 | 3 项通过 | `performance-comparison-followup.log` |
+| 生产 JAR | 离线完整打包通过 | `backend-package-followup.log` |
+
+默认测试仍不调用真实供应商或连接业务库；新增页面类默认 5 项跳过，已经按独立参数实际运行，不能同时将跳过计为通过。知识开启矩阵新增已有源码的六个参数场景，当前 12 组合均覆盖固定来源、需求和旧源码保持；构建、浏览器和知识检索仍为受控边界，详见 [GENERATION_MATRIX.md](GENERATION_MATRIX.md)。
+
+前后页面测量的后端源码／编译摘要、数据集、业务断言、环境与产物摘要一致，前端构建摘要不同。首次请求起点从 861.5～878.1 毫秒提前至 21.1～23.9 毫秒，六条新建路径总耗时的单次样本为 1.21～2.21 倍；修改场景有升有降，不归因于提前启动。完整逐场景记录和源码归档见 [UI_MEASUREMENT.md](UI_MEASUREMENT.md)。这仍不是稳定倍率、真实供应商或 100 倍验收。
+
+失败证据保留：`ui-latency-candidate.log` 中的拒绝场景曾失败，诊断证明测试 filter 提前返回而缺少 CORS 响应头；只修测试夹具后单跑及最终完整运行通过。`ui-navigation-red.log` 复现往返导航后错误自动重试，`ui-navigation-green.log` 及最终完整运行证明修复；`handoff-review-red.log` 保留内存旧值复现。未修改生产 CORS 或 S1 安全边界。
+
+本轮独立 MySQL 端口为 56085，数据目录仍在当前证据目录；原业务服务和数据库未停止或修改。最终清理与代码同步回执在下方交付状态追加，不覆盖上一轮记录。
+
+## 上一轮受控验证
 
 | 检查 | 当前结果 | 原始证据 |
 |---|---|---|

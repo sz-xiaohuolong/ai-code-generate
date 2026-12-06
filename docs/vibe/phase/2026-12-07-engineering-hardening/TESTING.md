@@ -43,6 +43,22 @@ cd ..
 
 `VITE_API_BASE_URL` 是构建时的公开地址配置，默认仍为 `http://localhost:8123/api`。修改后需要重新构建；其中不能放密钥。
 
+## 页面提交到可用预览
+
+使用同一独立实例与匹配 API 地址的前端生产构建。`GenerationLatencyBrowserTest` 复用固定评测集、真实生成／构建和浏览器业务断言；不加载业务应用配置，不调用真实供应商。
+
+```bash
+./mvnw -Dtest=GenerationLatencyBrowserTest \
+  -Dgeneration.browser.measure=true \
+  -Dgeneration.browser.api-base=http://127.0.0.1:<后端端口>/api \
+  -Dgeneration.browser.frontend.root=<前端夹具绝对目录> \
+  -Dgeneration.browser.output=<证据绝对目录> \
+  -Dgeneration.browser.require-overlap=true \
+  -Devaluation.test.mysql.url='<隔离评测库 JDBC URL>' test
+```
+
+完整运行包括 12 条业务测量和 4 项恢复检查。`generation.browser.cases=B01` 只限制业务测量，不排除恢复检查；只运行单个方法时使用 `-Dtest=GenerationLatencyBrowserTest#方法名`。对旧前端采集基线时，仅选择 `measuresBrowserSubmissionToVerifiedInteractivePreview` 方法，并去掉 `require-overlap`，避免用新行为要求阻止旧版测量。比较方法和结果见 [UI_MEASUREMENT.md](UI_MEASUREMENT.md)。
+
 ## 固定输出任务性能
 
 ```bash

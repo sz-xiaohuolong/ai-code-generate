@@ -4,6 +4,7 @@ import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONUtil;
 import com.xhl.aicodegenerate.entity.App;
 import com.xhl.aicodegenerate.entity.User;
+import com.xhl.aicodegenerate.constant.AppConstant;
 import com.xhl.aicodegenerate.exception.BusinessException;
 import com.xhl.aicodegenerate.exception.ErrorCode;
 import com.xhl.aicodegenerate.model.enums.GenerationModeEnum;
@@ -58,7 +59,7 @@ public class GenerationTaskService implements AutoCloseable {
 
     public GenerationTask start(Long appId, String message, String clientRequestId, User user, boolean useKnowledge) {
         App app = ownedApp(appId, user);
-        if (message == null || message.isBlank() || message.length() > 20_000)
+        if (message == null || message.isBlank() || message.length() > AppConstant.MAX_GENERATION_PROMPT_LENGTH)
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "请输入不超过 20000 字符的生成需求");
         if (clientRequestId == null || !clientRequestId.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "请提供稳定的 clientRequestId，以便安全重试");

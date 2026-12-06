@@ -9,7 +9,11 @@ import AppCard from '@/components/AppCard.vue'
 import HomeAtmosphere from '@/components/HomeAtmosphere.vue'
 import CreationPromptInput from '@/components/CreationPromptInput.vue'
 import KnowledgeToggle from '@/components/KnowledgeToggle.vue'
-import { rememberFirstKnowledgeRequest } from '@/utils/knowledgeRequest'
+import {
+  rememberFirstKnowledgeRequest, readPendingGeneration, savePendingGeneration,
+  nextKnowledgeRequest, rememberInitialGeneration,
+} from '@/utils/knowledgeRequest'
+import { startGenerationTask } from '@/api/generationTask'
 import GenerationTracePanel from '@/components/GenerationTracePanel.vue'
 import { isAxiosError } from 'axios'
 import { addApp, listFeaturedAppVoByPage, listMyAppVoByPage } from '@/api/appController'
@@ -147,8 +151,13 @@ const createApp = async () => {
   try {
     const res = await addApp({ initPrompt, generationMode })
     if (res.data.code === 0 && res.data.data) {
+      const appId = String(res.data.data)
+      const submission = nextKnowledgeRequest(readPendingGeneration(appId), initPrompt, selectedKnowledge, crypto.randomUUID())
+      savePendingGeneration(appId, submission)
+      rememberFirstKnowledgeRequest(appId, selectedKnowledge)
+      rememberInitialGeneration(appId, submission,
+        startGenerationTask(appId, submission.prompt, submission.id, submission.useKnowledge))
       await animation
-      rememberFirstKnowledgeRequest(String(res.data.data), selectedKnowledge)
       await router.push(`/app/chat/${res.data.data}`)
     } else {
       creationError.value = res.data.message || '创建应用失败'

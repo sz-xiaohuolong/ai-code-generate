@@ -41,7 +41,11 @@ import AppChatComposer from '@/components/AppChatComposer.vue'
 import KnowledgeReferences from '@/components/KnowledgeReferences.vue'
 import {
   nextKnowledgeRequest,
-  readKnowledgeRequest,
+  readPendingGeneration,
+  savePendingGeneration,
+  clearPendingGeneration,
+  readInitialGeneration,
+  clearInitialGeneration,
   takeFirstKnowledgeRequest,
   type KnowledgeRequest,
 } from '@/utils/knowledgeRequest'
@@ -357,7 +361,7 @@ const stopGeneration = async () => {
 
 const handleRetry = (prompt?: string) => {
   if (!prompt || generating.value) return
-  const pending = readKnowledgeRequest(localStorage.getItem(`generation:pending:${appId.value}`))
+  const pending = readPendingGeneration(appId.value)
   sendMessage(prompt, pending?.prompt === prompt ? pending : undefined)
 }
 
@@ -365,6 +369,17 @@ const handleFillPrompt = (prompt?: string) => {
   if (!prompt) return
   composerRef.value?.setInputText(prompt)
   message.success('已回填提示词到输入框')
+}
+
+const reportSubmissionFailure = (error: unknown, requestId: string) => {
+  generating.value = false
+  const last = messages.value.find((item) => item.role === 'ai' && item.clientRequestId === requestId)
+  if (last) {
+    last.stage = 'error'
+    last.errorMessage = error instanceof Error ? error.message : '创建任务失败，请重试'
+  }
+  if (error instanceof TaskApiError) clearPendingGeneration(appId.value, requestId)
+  message.error(error instanceof TaskApiError ? error.message : '请求结果尚未确认，重试会复用同一请求标识')
 }
 
 const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
@@ -378,12 +393,12 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
     return false
   }
   const requestedAppId = appId.value
-  const pendingKey = `generation:pending:${requestedAppId}`
-  const pending = readKnowledgeRequest(localStorage.getItem(pendingKey))
+  const epoch = hydrationEpoch
+  const pending = readPendingGeneration(requestedAppId)
   const submission =
     recovery || nextKnowledgeRequest(pending, content, useKnowledge.value, crypto.randomUUID())
   const requestId = submission.id
-  localStorage.setItem(pendingKey, JSON.stringify(submission))
+  savePendingGeneration(requestedAppId, submission)
   prepareTaskSubmission(messages.value, content, requestId)
   generating.value = true
   streamFinished = false
@@ -395,25 +410,14 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
       requestId,
       submission.useKnowledge,
     )
-    if (disposed || appId.value !== requestedAppId) return false
-    localStorage.removeItem(pendingKey)
+    if (disposed || appId.value !== requestedAppId || epoch !== hydrationEpoch) return false
+    clearPendingGeneration(requestedAppId, requestId)
     receiveTask(task)
     if (isTaskActive(task.status)) subscribeTask(task.id)
     return true
   } catch (error) {
-    if (disposed || appId.value !== requestedAppId) return false
-    generating.value = false
-    const last = messages.value.find(
-      (item) => item.role === 'ai' && item.clientRequestId === requestId,
-    )
-    if (last) {
-      last.stage = 'error'
-      last.errorMessage = error instanceof Error ? error.message : '创建任务失败，请重试'
-    }
-    if (error instanceof TaskApiError) localStorage.removeItem(pendingKey)
-    message.error(
-      error instanceof TaskApiError ? error.message : '请求结果尚未确认，重试会复用同一请求标识',
-    )
+    if (disposed || appId.value !== requestedAppId || epoch !== hydrationEpoch) return false
+    reportSubmissionFailure(error, requestId)
     return false
   }
 }
@@ -664,6 +668,7 @@ let hydrationEpoch = 0
 const hydratePage = async () => {
   const epoch = ++hydrationEpoch
   const currentPage = () => !disposed && epoch === hydrationEpoch
+  const initial = readInitialGeneration(appId.value)
   useKnowledge.value = takeFirstKnowledgeRequest(appId.value) ?? false
   closeStream()
   if (recoveryTimer) clearTimeout(recoveryTimer)
@@ -679,19 +684,28 @@ const hydratePage = async () => {
     const current = await getCurrentGenerationTask(appId.value)
     if (!currentPage()) return
     previewVisible.value = current.previewAvailable
-    const saved = readKnowledgeRequest(localStorage.getItem(`generation:pending:${appId.value}`))
+    const saved = readPendingGeneration(appId.value)
     if (current.task) {
       receiveTask(current.task)
-      const pendingKey = `generation:pending:${appId.value}`
-      try {
-        const pending = JSON.parse(localStorage.getItem(pendingKey) || 'null')
-        if (pending?.id === current.task.clientRequestId) localStorage.removeItem(pendingKey)
-      } catch {
-        localStorage.removeItem(pendingKey)
-      }
+      clearPendingGeneration(appId.value, current.task.clientRequestId)
+      clearInitialGeneration(appId.value, current.task.clientRequestId)
       if (isTaskActive(current.task.status)) subscribeTask(current.task.id)
       else if (saved && saved.id !== current.task.clientRequestId)
         await sendMessage(saved.prompt, saved)
+    } else if (initial) {
+      prepareTaskSubmission(messages.value, initial.submission.prompt, initial.submission.id)
+      generating.value = true
+      streamFinished = false
+      const result = await initial.result
+      if (!currentPage()) return
+      if ('task' in result) {
+        clearPendingGeneration(appId.value, initial.submission.id)
+        receiveTask(result.task)
+        if (isTaskActive(result.task.status)) subscribeTask(result.task.id)
+      } else {
+        reportSubmissionFailure(result.error, initial.submission.id)
+      }
+      clearInitialGeneration(appId.value, initial.submission.id)
     } else if (saved) {
       await sendMessage(saved.prompt, saved)
     } else if (historyLoaded && messages.value.length === 0 && appInfo.value.initPrompt) {

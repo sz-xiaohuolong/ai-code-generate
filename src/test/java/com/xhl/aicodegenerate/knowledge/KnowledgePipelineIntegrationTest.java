@@ -33,9 +33,12 @@ import static org.mockito.Mockito.*;
 /** 真实生成工厂、文件工具、图、Vue 修复；模型与构建/浏览器边界受控，不作为供应商质量验收。 */
 class KnowledgePipelineIntegrationTest {
     @TempDir Path root;
-    @ParameterizedTest
-    @CsvSource({"standard,html", "standard,multi_file", "standard,vue_project", "workflow,html", "workflow,multi_file", "workflow,vue_project"})
-    void realGenerationAndRepairKeepCapturedSources(String mode, String type) throws Exception {
+    @ParameterizedTest(name = "{0}/{1}/已有源码={2}")
+    @CsvSource({"standard,html,false", "standard,multi_file,false", "standard,vue_project,false",
+            "workflow,html,false", "workflow,multi_file,false", "workflow,vue_project,false",
+            "standard,html,true", "standard,multi_file,true", "standard,vue_project,true",
+            "workflow,html,true", "workflow,multi_file,true", "workflow,vue_project,true"})
+    void realGenerationAndRepairKeepCapturedSources(String mode, String type, boolean hasSource) throws Exception {
         var mapper = new ObjectMapper();
         var model = new ScriptedModel(type, mapper);
         var tools = new ToolManager();
@@ -71,8 +74,25 @@ class KnowledgePipelineIntegrationTest {
             context.registerBean(ToolManager.class, () -> tools);
             context.refresh(); new SpringContextUtil().setApplicationContext(context);
             var formal = MessageWindowChatMemory.withMaxMessages(20);
+            String previousRequest = "保留订单筛选与导出功能";
+            if (hasSource) {
+                formal.add(UserMessage.from(previousRequest));
+                formal.add(AiMessage.from("订单页面和筛选导出功能已生成"));
+            }
+            var originalHistory = List.copyOf(formal.messages());
             var task = new GenerationTask(); task.setId(UUID.randomUUID().toString()); task.setAppId(11L); task.setUserId(7L);
-            task.setCodeGenType(type); task.setGenerationMode(mode); task.setPrompt("生成订单页面"); task.setUseKnowledge(true);
+            task.setCodeGenType(type); task.setGenerationMode(mode);
+            task.setPrompt(hasSource ? "修改订单页面标题，保留此前功能" : "生成订单页面"); task.setUseKnowledge(true);
+            var tasks = mock(RedisTaskStore.class);
+            var workspace = new GenerationWorkspace(tasks, root.resolve("tasks"), root.resolve("legacy"));
+            Path previousRoot = workspace.taskRoot(11L, "previous-version");
+            String oldSource = "export const filterAndExportOrders = () => 'existing-order-behavior';";
+            if (hasSource) {
+                when(tasks.published(11L)).thenReturn("previous-version");
+                Files.createDirectories(previousRoot);
+                Files.writeString(previousRoot.resolve("existing-order-behavior.js"), oldSource);
+            }
+            Path taskRoot = workspace.prepare(task);
             var store = mock(KnowledgeStore.class);
             var retrieval = mock(KnowledgeRetrievalService.class);
             var source = new KnowledgeTypes.Source(1, 2, 1, "接口.md", "build", "chunk", "PRIVATE_ORDER_V1: GET /internal/orders", 0.9);
@@ -86,19 +106,27 @@ class KnowledgePipelineIntegrationTest {
             var preparation = new KnowledgePreparation(store, retrieval, queryModel, mapper);
             var runner = new DefaultGenerationTaskRunner(ignored -> formal, facade, new CodeGenWorkflow(), delivery, verifier, tools, mock(TaskHistoryRecorder.class));
             ReflectionTestUtils.setField(runner, "knowledgePreparation", preparation);
-            try (var run = new GenerationExecution(task.getId(), root, Duration.ofSeconds(30), () -> true)) {
+            try (var run = new GenerationExecution(task.getId(), taskRoot, Duration.ofSeconds(30), () -> true, "生成订单管理应用")) {
                 run.requireKnowledge();
                 model.afterFirst = () -> when(retrieval.search(7, "订单接口")).thenThrow(new KnowledgeException("DELETED", "原文档已删除"));
                 runner.run(task, run, ignored -> {}, ignored -> {});
-                assertTrue(Files.exists(root.resolve(type.equals("vue_project") ? "src/App.vue" : "index.html")));
+                assertTrue(Files.exists(taskRoot.resolve(type.equals("vue_project") ? "src/App.vue" : "index.html")));
                 assertEquals(type.equals("vue_project") ? 4 : mode.equals("workflow") ? 2 : 1, model.requests.size());
                 for (var request : model.requests) {
                     assertTrue(request.messages().toString().contains("PRIVATE_ORDER_V1"));
                     assertFalse(request.toolSpecifications().stream().anyMatch(tool -> tool.name().equals("searchKnowledge")));
+                    if (hasSource) assertTrue(request.messages().toString().contains(previousRequest));
                 }
                 verify(retrieval, times(1)).search(7, "订单接口");
                 verify(store).markSubmitted(run.id(), 7, 11);
                 assertTrue(formal.messages().stream().noneMatch(m -> m.toString().contains("PRIVATE_ORDER_V1")));
+                assertEquals(originalHistory, formal.messages(), "内部生成和修复不能改写正式历史");
+                if (hasSource) {
+                    assertEquals(oldSource, Files.readString(taskRoot.resolve("existing-order-behavior.js")));
+                    assertEquals(oldSource, Files.readString(previousRoot.resolve("existing-order-behavior.js")));
+                    assertEquals(List.of(previousRequest), run.requirements().previousRequests());
+                    assertEquals("生成订单管理应用", run.requirements().initialPrompt());
+                }
             }
         } finally { new SpringContextUtil().setApplicationContext(previous); }
     }
