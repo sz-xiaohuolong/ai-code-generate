@@ -289,24 +289,31 @@ const copyPrompt = async (e: Event) => {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  top: 16px;
-  right: 16px;
-  border: 1px solid var(--ui-line);
-  border-radius: 6px;
-  padding: 5px 9px;
-  background: var(--ui-surface-muted);
+  top: 14px;
+  right: 14px;
+  border: 1px solid var(--ui-glass-border);
+  border-radius: 999px;
+  padding: 5px 11px;
+  background: var(--ui-glass-bg-strong);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  box-shadow:
+    var(--ui-shadow-sm),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.65);
   color: var(--ui-ink-soft);
   font-size: 11px;
+  font-weight: 500;
 }
 .deploy-state > span {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   background: var(--ui-ink-faint);
   border-radius: 50%;
 }
 .deploy-state.deployed {
   color: var(--ui-success);
-  background: var(--ui-success-soft);
+  background: rgba(237, 248, 243, 0.88);
+  border-color: rgba(22, 101, 74, 0.22);
 }
 .deploy-state.deployed > span {
   background: var(--ui-success);

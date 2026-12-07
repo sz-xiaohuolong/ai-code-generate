@@ -197,7 +197,7 @@ defineExpose({ focus: () => input.value?.focus(), vanish, cancel })
   position: absolute;
   inset: 24px;
   pointer-events: none;
-  color: var(--ui-ink-faint);
+  color: var(--ui-ink-soft);
   font-size: 16px;
   line-height: 1.8;
 }

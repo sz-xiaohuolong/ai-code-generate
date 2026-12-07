@@ -1,6 +1,6 @@
 # 文档地图
 
-- 文档索引更新日期：`2026-11-08`
+- 文档索引更新日期：`2026-12-07`
 - 唯一导航入口：`DOCUMENT_MAP.md`
 
 本文件只作导航；需求、设计、进度与验收事实分别由对应文档维护。
@@ -27,6 +27,7 @@
 
 | 阶段 | 需求入口 | 设计、计划与验收 | 状态及边界 |
 |---|---|---|---|
+| [2026-12-07-liquid-glass-ui](docs/vibe/phase/2026-12-07-liquid-glass-ui/)：液态玻璃局部 UI 优化 | [方案设计](docs/vibe/phase/2026-12-07-liquid-glass-ui/PROPOSED_DESIGN.md) | [实施计划](docs/vibe/phase/2026-12-07-liquid-glass-ui/IMPLEMENTATION_PLAN.md)、[验收](docs/vibe/phase/2026-12-07-liquid-glass-ui/VERIFICATION.md) | 需求 FROZEN；前端 IMPLEMENTED；VERIFIED（受控前端，22 项单测、38 项浏览器检查、五宽度与44px触控复验通过）；交付分支 origin/t3/liquid-glass-ui-optimization，未部署 |
 | [2026-11-08-knowledge-ui](docs/vibe/phase/2026-11-08-knowledge-ui/)：知识库页面 UI | [范围与参考](docs/vibe/phase/2026-11-08-knowledge-ui/README.md) | 同一记录包含截图分析、实施与验证结果 | 仅前端 UI；受控范围 VERIFIED，18 项浏览器验收通过；RELEASED（代码同步），功能提交 bc1075a 已推送，未部署 |
 | [2026-11-07-platform-ui-beautification](docs/vibe/phase/2026-11-07-platform-ui-beautification/)：平台 UI 美化 | [范围与批准](docs/vibe/phase/2026-11-07-platform-ui-beautification/PROPOSED_DESIGN.md) | [实施计划](docs/vibe/phase/2026-11-07-platform-ui-beautification/IMPLEMENTATION_PLAN.md)、[验收](docs/vibe/phase/2026-11-07-platform-ui-beautification/VERIFICATION.md) | 需求 FROZEN、设计 IMPLEMENTED；受控前端 VERIFIED，独立复审 ship；RELEASED（代码同步），功能提交 a2d34c7 已推送，未部署 |
 | [2026-11-07-private-knowledge-generation](docs/vibe/phase/2026-11-07-private-knowledge-generation/)：个人知识库辅助代码生成 | [PRD](docs/vibe/phase/2026-11-07-private-knowledge-generation/PRD.md) | [方案设计](docs/vibe/phase/2026-11-07-private-knowledge-generation/PROPOSED_DESIGN.md) | 需求 FROZEN；工具检索方案 APPROVED；MVP 受控链路通过；已切换 BGE-M3，本机已迁移并开启试用；验收 PARTIAL，中文保留集 11/12；共享配置默认关闭 |

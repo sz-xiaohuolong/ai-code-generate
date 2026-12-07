@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import { message, Modal } from 'ant-design-vue'
+import { message } from 'ant-design-vue'
 import {
   DesktopOutlined,
   DownloadOutlined,
@@ -22,6 +22,7 @@ import {
   CheckOutlined,
   EditOutlined,
   SyncOutlined,
+  CloseOutlined,
 } from '@ant-design/icons-vue'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/core'
@@ -53,11 +54,21 @@ import {
 } from '@/api/appController'
 import { listAppChatHistoryVoByPage } from '@/api/chatHistoryController'
 import { useLoginUserStore } from '@/stores/loginUser'
-import { buildAppPreviewUrl } from '@/config/env'
+import { buildAppDeployUrl, buildAppPreviewUrl } from '@/config/env'
 import { getUserAvatar } from '@/constants/user'
 import { CODE_GEN_TYPE_CONFIG, CodeGenTypeEnum } from '@/constants/codeGenType'
 import AppChatComposer from '@/components/AppChatComposer.vue'
+import GlassSegmented from '@/components/GlassSegmented.vue'
 import KnowledgeReferences from '@/components/KnowledgeReferences.vue'
+import {
+  beginDeploy,
+  createDeployState,
+  extractDeployErrorMessage,
+  finishDeployError,
+  finishDeploySuccess,
+  resolveDeployedWorkUrl,
+  type DeployFeedbackState,
+} from '@/utils/deployState'
 import {
   nextKnowledgeRequest,
   readKnowledgeRequest,
@@ -101,7 +112,7 @@ const route = useRoute()
 const router = useRouter()
 const loginUserStore = useLoginUserStore()
 const { loginUser } = storeToRefs(loginUserStore)
-const appId = computed(() => String(route.params.id))
+const appId = computed(() => (route.params.id ? String(route.params.id) : ''))
 const useKnowledge = ref(false)
 const appInfo = ref<API.AppVO>({})
 const isWorkflow = computed(() => appInfo.value.generationMode === 'workflow')
@@ -112,7 +123,18 @@ const messages = ref<ChatMessage[]>([])
 const historyLoading = ref(false)
 const hasMoreHistory = ref(false)
 const generating = ref(false)
-const deploying = ref(false)
+const deployState = ref<DeployFeedbackState>(createDeployState())
+const deployBannerVisible = ref(false)
+const deploying = computed(() => deployState.value.status === 'deploying')
+const deployedWorkUrl = computed(() =>
+  resolveDeployedWorkUrl(deployState.value, appInfo.value, appId.value, buildAppDeployUrl),
+)
+const deployButtonLabel = computed(() => {
+  if (deployState.value.status === 'deploying') return '正在部署…'
+  if (deployState.value.status === 'error') return '重试部署'
+  if (deployState.value.status === 'success' || deployedWorkUrl.value) return '再次部署'
+  return '部署上线'
+})
 const downloading = ref(false)
 const deleting = ref(false)
 const detailModalVisible = ref(false)
@@ -127,7 +149,14 @@ const activeTask = ref<GenerationTask | null>(null)
 const connectionLost = ref(false)
 let recoveryTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
+let hydrationEpoch = 0
+let appInfoRequestSeq = 0
+let historyRequestSeq = 0
+let deployRequestSeq = 0
 let visualEditorBridge: ReturnType<typeof createVisualEditorBridge> | null = null
+
+const isActivePageRequest = (epoch: number, requestedAppId = appId.value) =>
+  !disposed && !!requestedAppId && epoch === hydrationEpoch && appId.value === requestedAppId
 
 // 工作台分栏与视口状态
 const leftWidthPercent = ref(36)
@@ -141,10 +170,25 @@ const traceButton = ref<HTMLButtonElement | null>(null)
 const handleTraceOpenChange = (open: boolean) => {
   if (!open) traceButton.value?.focus()
 }
-const selectMobilePane = (pane: 'chat' | ViewMode) => {
-  mobilePane.value = pane
-  if (pane !== 'chat') currentViewMode.value = pane
+const selectMobilePane = (pane: string) => {
+  const next = pane as 'chat' | ViewMode
+  mobilePane.value = next
+  if (next !== 'chat') currentViewMode.value = next
 }
+const viewModeOptions = [
+  { value: 'preview', label: '预览', icon: EyeOutlined, title: '预览沙盒 (⌘E)' },
+  { value: 'code', label: '代码', icon: CodeOutlined, title: '代码查看 (⌘E)' },
+]
+const viewportOptions = [
+  { value: 'desktop', ariaLabel: '桌面端自适应', title: '桌面端自适应', icon: DesktopOutlined },
+  { value: 'tablet', ariaLabel: '平板端 (768px)', title: '平板端 (768px)', icon: TabletOutlined },
+  { value: 'mobile', ariaLabel: '手机端 (375px)', title: '手机端 (375px)', icon: MobileOutlined },
+]
+const mobilePaneOptions = [
+  { value: 'chat', label: '对话' },
+  { value: 'preview', label: '预览' },
+  { value: 'code', label: '代码' },
+]
 const isDragging = ref(false)
 const isLeftCollapsed = ref(false)
 const workspaceRef = ref<HTMLElement | null>(null)
@@ -268,17 +312,33 @@ const toChatMessage = (record: API.ChatHistoryVO): ChatMessage => {
   }
 }
 
-const loadAppInfo = async () => {
+const loadAppInfo = async (options?: { silentError?: boolean }): Promise<boolean> => {
   const requestedAppId = appId.value
-  if (!loginUserStore.isLogin) {
-    await loginUserStore.fetchLoginUser()
-  }
-  const res = await getAppVoById({ id: requestedAppId as unknown as number })
-  if (disposed || appId.value !== requestedAppId) return
-  if (res.data.code === 0 && res.data.data) {
-    appInfo.value = res.data.data
-  } else {
-    message.error(res.data.message || '获取应用详情失败')
+  const epoch = hydrationEpoch
+  const seq = ++appInfoRequestSeq
+  const isCurrentRequest = () =>
+    isActivePageRequest(epoch, requestedAppId) && seq === appInfoRequestSeq
+  try {
+    if (!loginUserStore.isLogin) {
+      await loginUserStore.fetchLoginUser()
+      if (!isCurrentRequest()) return false
+    }
+    const res = await getAppVoById({ id: requestedAppId as unknown as number })
+    if (!isCurrentRequest()) return false
+    if (res.data.code === 0 && res.data.data) {
+      appInfo.value = res.data.data
+      return true
+    }
+    if (!options?.silentError) {
+      message.error(res.data.message || '获取应用详情失败')
+    }
+    return false
+  } catch {
+    if (!isCurrentRequest()) return false
+    if (!options?.silentError) {
+      message.error('获取应用详情失败')
+    }
+    return false
   }
 }
 
@@ -287,6 +347,10 @@ const loadHistory = async (loadMore = false) => {
     return false
   }
   const requestedAppId = appId.value
+  const epoch = hydrationEpoch
+  const seq = ++historyRequestSeq
+  const isCurrentHistory = () =>
+    isActivePageRequest(epoch, requestedAppId) && seq === historyRequestSeq
   historyLoading.value = true
   try {
     const oldestMessage = messages.value[0]
@@ -295,7 +359,7 @@ const loadHistory = async (loadMore = false) => {
       pageSize: 10,
       lastCreateTime: loadMore ? oldestMessage?.createTime : undefined,
     })
-    if (disposed || appId.value !== requestedAppId) return false
+    if (!isCurrentHistory()) return false
     if (res.data.code === 0 && res.data.data) {
       const records = res.data.data.records || []
       const historyMessages = records.map(toChatMessage)
@@ -314,8 +378,14 @@ const loadHistory = async (loadMore = false) => {
       message.error(res.data.message || '获取对话历史失败')
       return false
     }
+  } catch {
+    if (!isCurrentHistory()) return false
+    message.error('获取对话历史失败')
+    return false
   } finally {
-    historyLoading.value = false
+    if (isCurrentHistory()) {
+      historyLoading.value = false
+    }
   }
 }
 
@@ -326,8 +396,8 @@ const closeStream = () => {
   }
 }
 
-const receiveTask = (task: GenerationTask) => {
-  if (disposed || String(task.appId) !== appId.value) return
+const receiveTask = (task: GenerationTask, expectedEpoch = hydrationEpoch) => {
+  if (!isActivePageRequest(expectedEpoch, String(task.appId))) return
   const previous = activeTask.value
   if (previous?.id === task.id && previous.revision > task.revision) return
   activeTask.value = task
@@ -342,19 +412,23 @@ const receiveTask = (task: GenerationTask) => {
       (previous?.id !== task.id || previous.status !== 'SUCCEEDED')
     ) {
       iframeKey.value++
-      loadAppInfo()
+      void loadAppInfo({ silentError: true })
     }
   }
   scrollToBottom()
 }
 
-const subscribeTask = (id: string) => {
+const subscribeTask = (id: string, epoch = hydrationEpoch) => {
   closeStream()
   connectionLost.value = false
   eventSource = new EventSource(generationEventsUrl(id), { withCredentials: true })
   eventSource.addEventListener('task-snapshot', (event: MessageEvent) => {
+    if (!isActivePageRequest(epoch)) {
+      closeStream()
+      return
+    }
     try {
-      receiveTask(JSON.parse(event.data) as GenerationTask)
+      receiveTask(JSON.parse(event.data) as GenerationTask, epoch)
     } catch {
       message.error('任务状态解析失败，请刷新恢复')
     }
@@ -363,14 +437,17 @@ const subscribeTask = (id: string) => {
     connectionLost.value = false
   }
   eventSource.onerror = () => {
-    if (streamFinished || disposed) return
+    if (streamFinished || !isActivePageRequest(epoch)) return
     connectionLost.value = true
     if (recoveryTimer) clearTimeout(recoveryTimer)
     recoveryTimer = setTimeout(async () => {
+      if (!isActivePageRequest(epoch)) return
       try {
-        receiveTask(await getGenerationTask(id))
+        const recovered = await getGenerationTask(id)
+        if (!isActivePageRequest(epoch)) return
+        receiveTask(recovered, epoch)
       } catch (error) {
-        if (error instanceof TaskApiError) closeStream()
+        if (isActivePageRequest(epoch) && error instanceof TaskApiError) closeStream()
       }
     }, 1000)
   }
@@ -378,6 +455,8 @@ const subscribeTask = (id: string) => {
 
 const stopGeneration = async () => {
   if (!activeTask.value || !generating.value || activeTask.value.status === 'STOPPING') return
+  const epoch = hydrationEpoch
+  const requestedAppId = appId.value
   activeTask.value = {
     ...activeTask.value,
     status: 'STOPPING',
@@ -385,8 +464,11 @@ const stopGeneration = async () => {
     message: '正在等待后台资源清理',
   }
   try {
-    receiveTask(await stopGenerationTask(activeTask.value.id))
+    const stopped = await stopGenerationTask(activeTask.value.id)
+    if (!isActivePageRequest(epoch, requestedAppId)) return
+    receiveTask(stopped, epoch)
   } catch {
+    if (!isActivePageRequest(epoch, requestedAppId)) return
     message.warning('停止请求尚未确认，任务状态会继续更新')
   }
 }
@@ -414,6 +496,7 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
     return false
   }
   const requestedAppId = appId.value
+  const epoch = hydrationEpoch
   const pendingKey = `generation:pending:${requestedAppId}`
   const pending = readKnowledgeRequest(localStorage.getItem(pendingKey))
   const submission =
@@ -431,13 +514,13 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
       requestId,
       submission.useKnowledge,
     )
-    if (disposed || appId.value !== requestedAppId) return false
+    if (!isActivePageRequest(epoch, requestedAppId)) return false
     localStorage.removeItem(pendingKey)
-    receiveTask(task)
-    if (isTaskActive(task.status)) subscribeTask(task.id)
+    receiveTask(task, epoch)
+    if (isTaskActive(task.status)) subscribeTask(task.id, epoch)
     return true
   } catch (error) {
-    if (disposed || appId.value !== requestedAppId) return false
+    if (!isActivePageRequest(epoch, requestedAppId)) return false
     generating.value = false
     const last = messages.value.find(
       (item) => item.role === 'ai' && item.clientRequestId === requestId,
@@ -585,24 +668,36 @@ const toggleLeftCollapse = () => {
 }
 
 const handleDeploy = async () => {
-  deploying.value = true
+  const next = beginDeploy(deployState.value)
+  if (!next) return
+  const requestedAppId = appId.value
+  const epoch = hydrationEpoch
+  const seq = ++deployRequestSeq
+  const isCurrentDeploy = () =>
+    isActivePageRequest(epoch, requestedAppId) && seq === deployRequestSeq
+  deployState.value = next
+  deployBannerVisible.value = false
   try {
-    const res = await deployApp({ appId: appId.value as unknown as number })
-    if (res.data.code === 0 && res.data.data) {
-      Modal.success({
-        title: '部署成功',
-        content: res.data.data,
-        okText: '打开作品',
-        onOk: () => {
-          window.open(res.data.data, '_blank')
-        },
-      })
-      await loadAppInfo()
+    const res = await deployApp({ appId: requestedAppId as unknown as number })
+    if (!isCurrentDeploy()) return
+    if (res.data.code === 0 && typeof res.data.data === 'string' && res.data.data.trim()) {
+      deployState.value = finishDeploySuccess(res.data.data.trim())
+      deployBannerVisible.value = true
+      message.success('部署成功')
+      await loadAppInfo({ silentError: true })
     } else {
-      message.error(res.data.message || '部署失败')
+      deployState.value = finishDeployError(
+        deployedWorkUrl.value,
+        res.data.message || '部署失败，请重试',
+      )
+      deployBannerVisible.value = true
+      message.error(deployState.value.errorMessage)
     }
-  } finally {
-    deploying.value = false
+  } catch (error) {
+    if (!isCurrentDeploy()) return
+    deployState.value = finishDeployError(deployedWorkUrl.value, extractDeployErrorMessage(error))
+    deployBannerVisible.value = true
+    message.error(deployState.value.errorMessage)
   }
 }
 
@@ -651,12 +746,15 @@ const goEdit = () => {
 }
 
 const handleDelete = async () => {
+  const requestedAppId = appId.value
+  const epoch = hydrationEpoch
   deleting.value = true
   try {
     const res =
       loginUser.value.userRole === 'admin'
-        ? await deleteAppByAdmin({ id: appId.value as unknown as number })
-        : await deleteApp({ id: appId.value as unknown as number })
+        ? await deleteAppByAdmin({ id: requestedAppId as unknown as number })
+        : await deleteApp({ id: requestedAppId as unknown as number })
+    if (!isActivePageRequest(epoch, requestedAppId)) return
     if (res.data.code === 0 && res.data.data) {
       message.success('删除成功')
       detailModalVisible.value = false
@@ -664,8 +762,13 @@ const handleDelete = async () => {
     } else {
       message.error(res.data.message || '删除失败')
     }
+  } catch {
+    if (!isActivePageRequest(epoch, requestedAppId)) return
+    message.error('删除失败')
   } finally {
-    deleting.value = false
+    if (isActivePageRequest(epoch, requestedAppId)) {
+      deleting.value = false
+    }
   }
 }
 
@@ -696,36 +799,50 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
   }
 }
 
-let hydrationEpoch = 0
 const hydratePage = async () => {
+  const currentAppId = appId.value
+  if (!currentAppId) return
   const epoch = ++hydrationEpoch
-  const currentPage = () => !disposed && epoch === hydrationEpoch
-  useKnowledge.value = takeFirstKnowledgeRequest(appId.value) ?? false
+  const currentPage = () => isActivePageRequest(epoch, currentAppId)
+  appInfo.value = {}
+  previewVisible.value = false
+  hasMoreHistory.value = false
+  connectionLost.value = false
+  detailModalVisible.value = false
+  tracePanelVisible.value = false
+  deleting.value = false
+  exitEditMode()
+  useKnowledge.value = takeFirstKnowledgeRequest(currentAppId) ?? false
   closeStream()
-  if (recoveryTimer) clearTimeout(recoveryTimer)
+  if (recoveryTimer) {
+    clearTimeout(recoveryTimer)
+    recoveryTimer = undefined
+  }
   activeTask.value = null
   messages.value = []
   generating.value = false
   historyLoading.value = false
-  await loadAppInfo()
-  if (!currentPage()) return
+  deployState.value = createDeployState()
+  deployBannerVisible.value = false
+  const infoLoaded = await loadAppInfo()
+  if (!currentPage() || !infoLoaded) return
   const historyLoaded = await loadHistory()
   if (!currentPage() || !isOwnApp.value) return
   try {
-    const current = await getCurrentGenerationTask(appId.value)
+    const current = await getCurrentGenerationTask(currentAppId)
     if (!currentPage()) return
     previewVisible.value = current.previewAvailable
-    const saved = readKnowledgeRequest(localStorage.getItem(`generation:pending:${appId.value}`))
+    const saved = readKnowledgeRequest(localStorage.getItem(`generation:pending:${currentAppId}`))
     if (current.task) {
-      receiveTask(current.task)
-      const pendingKey = `generation:pending:${appId.value}`
+      receiveTask(current.task, epoch)
+      const pendingKey = `generation:pending:${currentAppId}`
       try {
         const pending = JSON.parse(localStorage.getItem(pendingKey) || 'null')
         if (pending?.id === current.task.clientRequestId) localStorage.removeItem(pendingKey)
       } catch {
         localStorage.removeItem(pendingKey)
       }
-      if (isTaskActive(current.task.status)) subscribeTask(current.task.id)
+      if (isTaskActive(current.task.status)) subscribeTask(current.task.id, epoch)
       else if (saved && saved.id !== current.task.clientRequestId)
         await sendMessage(saved.prompt, saved)
     } else if (saved) {
@@ -734,11 +851,14 @@ const hydratePage = async () => {
       await sendMessage(appInfo.value.initPrompt)
     }
   } catch {
+    if (!currentPage()) return
     message.warning('任务状态暂时无法恢复，请稍后刷新；后台任务会继续执行')
   }
 }
-watch(appId, () => {
-  hydratePage()
+watch(appId, (nextId) => {
+  if (route.name === 'appChat' && nextId) {
+    hydratePage()
+  }
 })
 
 onMounted(() => {
@@ -759,6 +879,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  hydrationEpoch++
   compactScreen.removeEventListener('change', syncCompactScreen)
   if (recoveryTimer) clearTimeout(recoveryTimer)
   closeStream()
@@ -823,29 +944,102 @@ onBeforeUnmount(() => {
             </a-menu></template
           >
         </a-dropdown>
+        <a
+          v-if="deployedWorkUrl"
+          :href="deployedWorkUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="deploy-work-link"
+          aria-label="打开线上作品"
+          title="打开已部署作品"
+        >
+          <ExportOutlined /><span>打开作品</span>
+        </a>
         <button
           type="button"
           class="primary-action-btn"
+          :class="{
+            'is-deploying': deploying,
+            'is-deployed':
+              deployState.status === 'success' ||
+              (deployState.status === 'idle' && !!deployedWorkUrl),
+            'is-error': deployState.status === 'error',
+          }"
           :disabled="deploying"
+          :aria-busy="deploying"
           @click="handleDeploy"
         >
-          <SyncOutlined v-if="deploying" spin /><RocketOutlined v-else /><span>{{
-            deploying ? '正在部署' : '部署上线'
-          }}</span>
+          <SyncOutlined v-if="deploying" spin />
+          <CheckOutlined v-else-if="deployState.status === 'success'" />
+          <ReloadOutlined v-else-if="deployState.status === 'error'" />
+          <RocketOutlined v-else />
+          <span>{{ deployButtonLabel }}</span>
         </button>
       </div>
     </header>
-    <nav v-if="isCompact" class="mobile-workspace-tabs" aria-label="工作区视图">
-      <button
-        v-for="pane in ['chat', 'preview', 'code'] as const"
-        :key="pane"
-        type="button"
-        :aria-pressed="mobilePane === pane"
-        @click="selectMobilePane(pane)"
-      >
-        {{ pane === 'chat' ? '对话' : pane === 'preview' ? '预览' : '代码' }}
-      </button>
+    <nav v-if="isCompact" class="mobile-tabs-bar" aria-label="工作区视图">
+      <GlassSegmented
+        :model-value="mobilePane"
+        class="mobile-workspace-tabs"
+        role-mode="buttons"
+        aria-label="工作区视图"
+        block
+        :options="mobilePaneOptions"
+        @update:model-value="selectMobilePane"
+      />
     </nav>
+    <div
+      v-if="
+        deployBannerVisible && (deployState.status === 'success' || deployState.status === 'error')
+      "
+      class="deploy-feedback-bar"
+      :class="deployState.status === 'error' ? 'is-error' : 'is-success'"
+      :role="deployState.status === 'error' ? 'alert' : 'status'"
+    >
+      <div class="deploy-feedback-content">
+        <CheckOutlined v-if="deployState.status === 'success'" class="deploy-feedback-icon" />
+        <InfoCircleOutlined v-else class="deploy-feedback-icon" />
+        <span v-if="deployState.status === 'success'" class="deploy-feedback-text">
+          部署成功，线上地址已更新：
+          <a
+            :href="deployedWorkUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="deploy-feedback-url"
+            >{{ deployedWorkUrl }}</a
+          >
+        </span>
+        <span v-else class="deploy-feedback-text"> 部署失败：{{ deployState.errorMessage }} </span>
+      </div>
+      <div class="deploy-feedback-actions">
+        <a
+          v-if="deployState.status === 'success' && deployedWorkUrl"
+          :href="deployedWorkUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="deploy-feedback-btn is-primary"
+        >
+          打开作品
+        </a>
+        <button
+          v-if="deployState.status === 'error'"
+          type="button"
+          class="deploy-feedback-btn is-retry"
+          :disabled="deploying"
+          @click="handleDeploy"
+        >
+          重试部署
+        </button>
+        <button
+          type="button"
+          class="deploy-feedback-close"
+          aria-label="收起部署提示"
+          @click="deployBannerVisible = false"
+        >
+          <CloseOutlined />
+        </button>
+      </div>
+    </div>
     <a-drawer
       v-if="isOwnApp"
       v-model:open="tracePanelVisible"
@@ -1079,79 +1273,23 @@ onBeforeUnmount(() => {
       <!-- 右侧：无边框工程沙盒视口与代码查看器 (Stratum 级纯净画布) -->
       <section class="preview-panel" :class="{ 'mobile-hidden': mobilePane === 'chat' }">
         <div class="preview-toolbar">
-          <!-- 段落 2: 视口与查看模式 Segmented 切换 (Center) -->
           <div class="preview-controls">
-            <!-- 预览 / 代码 双模分段控制器 -->
-            <div class="segmented-control mode-switcher" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="currentViewMode === 'preview'"
-                class="segmented-btn"
-                :class="{ active: currentViewMode === 'preview' }"
-                title="预览沙盒 (⌘E)"
-                @click="currentViewMode = 'preview'"
-              >
-                <EyeOutlined />
-                <span>预览</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="currentViewMode === 'code'"
-                class="segmented-btn"
-                :class="{ active: currentViewMode === 'code' }"
-                title="代码查看 (⌘E)"
-                @click="currentViewMode = 'code'"
-              >
-                <CodeOutlined />
-                <span>代码</span>
-              </button>
-            </div>
-
-            <!-- 响应式多端尺寸切换 (仅预览模式生效) -->
-            <div
+            <GlassSegmented
+              v-model="currentViewMode"
+              class="mode-switcher"
+              role-mode="tablist"
+              aria-label="工作区视图模式"
+              :options="viewModeOptions"
+            />
+            <GlassSegmented
               v-if="currentViewMode === 'preview'"
-              class="segmented-control viewport-switcher"
-              role="radiogroup"
-            >
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="viewportMode === 'desktop'"
-                class="segmented-icon-btn"
-                :class="{ active: viewportMode === 'desktop' }"
-                title="桌面端自适应"
-                aria-label="桌面端自适应"
-                @click="viewportMode = 'desktop'"
-              >
-                <DesktopOutlined />
-              </button>
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="viewportMode === 'tablet'"
-                class="segmented-icon-btn"
-                :class="{ active: viewportMode === 'tablet' }"
-                title="平板端 (768px)"
-                aria-label="平板端 (768px)"
-                @click="viewportMode = 'tablet'"
-              >
-                <TabletOutlined />
-              </button>
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="viewportMode === 'mobile'"
-                class="segmented-icon-btn"
-                :class="{ active: viewportMode === 'mobile' }"
-                title="手机端 (375px)"
-                aria-label="手机端 (375px)"
-                @click="viewportMode = 'mobile'"
-              >
-                <MobileOutlined />
-              </button>
-            </div>
+              v-model="viewportMode"
+              class="viewport-switcher"
+              role-mode="radiogroup"
+              aria-label="预览视口尺寸"
+              icon-only
+              :options="viewportOptions"
+            />
           </div>
 
           <div v-if="currentViewMode === 'preview'" class="canvas-action-group">
@@ -1446,77 +1584,6 @@ onBeforeUnmount(() => {
   font-family: inherit;
 }
 
-/* 视口与模式切换器 (Center) */
-.section-center {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.segmented-control {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px;
-  background: var(--ui-surface-muted);
-  border: 1px solid var(--ui-line);
-  border-radius: 6px;
-}
-
-.segmented-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ui-ink-soft);
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
-}
-
-.segmented-btn.active {
-  color: var(--ui-accent);
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-xs);
-  font-weight: 600;
-}
-
-.segmented-icon-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  font-size: 12.5px;
-  color: var(--ui-ink-soft);
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
-}
-
-.segmented-icon-btn.active {
-  color: var(--ui-accent);
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-xs);
-}
-
 /* 操作与发布组 (Right) */
 .section-right {
   display: flex;
@@ -1526,9 +1593,16 @@ onBeforeUnmount(() => {
 }
 
 .canvas-action-group {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 4px;
+  background: var(--ui-glass-bg-muted);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  border: 1px solid var(--ui-glass-border-tint);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
 }
 
 .ghost-icon-btn {
@@ -1536,23 +1610,23 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   font-size: 13px;
   color: var(--ui-ink-soft);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 999px;
   cursor: pointer;
   transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .ghost-icon-btn:hover:not(:disabled) {
   color: var(--ui-ink);
-  background: var(--ui-surface-muted);
+  background: var(--ui-glass-pill);
   border-color: var(--ui-line);
 }
 
@@ -2329,22 +2403,167 @@ onBeforeUnmount(() => {
   padding: 4px 8px;
 }
 .ghost-text-btn,
+.deploy-work-link,
 .primary-action-btn {
   white-space: nowrap;
   height: 36px;
   font-size: 13px;
+  border-radius: 999px;
+}
+.ghost-text-btn {
+  padding: 0 14px;
+  background: var(--ui-glass-bg);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  border: 1px solid var(--ui-line);
+  box-shadow:
+    var(--ui-shadow-xs),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72);
+}
+.ghost-text-btn:hover:not(:disabled) {
+  color: var(--ui-ink);
+  background: var(--ui-glass-pill);
+  border-color: var(--ui-accent-border);
+}
+.deploy-work-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  font-weight: 500;
+  color: var(--ui-success);
+  background: rgba(237, 248, 243, 0.88);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  border: 1px solid rgba(22, 101, 74, 0.24);
+  box-shadow:
+    var(--ui-shadow-xs),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72);
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+.deploy-work-link:hover {
+  color: var(--ui-success);
+  background: var(--ui-success-soft);
+  border-color: rgba(22, 101, 74, 0.42);
 }
 .primary-action-btn {
   white-space: nowrap;
   color: var(--ui-on-accent);
   padding: 0 16px;
-  box-shadow: none;
+  box-shadow:
+    var(--ui-shadow-action),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+.primary-action-btn.is-deploying {
+  opacity: 0.88;
+}
+.primary-action-btn.is-error {
+  background: var(--ui-danger-fill);
+  box-shadow:
+    0 4px 12px -4px rgba(181, 44, 58, 0.4),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+.primary-action-btn.is-error:hover:not(:disabled) {
+  background: var(--ui-danger-fill-hover);
 }
 .more-actions {
   width: 36px;
   height: 36px;
   font-size: 18px;
+  background: var(--ui-glass-bg);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
   border: 1px solid var(--ui-line);
+  box-shadow:
+    var(--ui-shadow-xs),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72);
+}
+.deploy-feedback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  padding: 8px 20px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--ui-line);
+}
+.deploy-feedback-bar.is-success {
+  color: var(--ui-success);
+  background: var(--ui-success-soft);
+  border-bottom-color: rgba(22, 101, 74, 0.2);
+}
+.deploy-feedback-bar.is-error {
+  color: var(--ui-danger);
+  background: var(--ui-danger-soft);
+  border-bottom-color: rgba(200, 30, 50, 0.22);
+}
+.deploy-feedback-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.deploy-feedback-icon {
+  flex: none;
+}
+.deploy-feedback-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.deploy-feedback-url {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.deploy-feedback-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.deploy-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.deploy-feedback-btn.is-primary {
+  color: var(--ui-on-accent);
+  background: var(--ui-success);
+}
+.deploy-feedback-btn.is-retry {
+  color: var(--ui-on-danger);
+  background: var(--ui-danger-fill);
+}
+.deploy-feedback-btn.is-retry:hover:not(:disabled) {
+  background: var(--ui-danger-fill-hover);
+}
+.deploy-feedback-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.deploy-feedback-close:hover {
+  background: rgba(15, 23, 42, 0.08);
 }
 .chat-panel {
   min-width: 340px;
@@ -2442,7 +2661,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 48px;
+  height: 52px;
   padding: 0 16px;
   flex: none;
   background: var(--ui-surface);
@@ -2451,21 +2670,11 @@ onBeforeUnmount(() => {
 .preview-controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
 }
-.segmented-control {
-  border: 0;
-  padding: 4px;
-}
-.segmented-btn {
-  height: 30px;
-  padding: 0 12px;
-  font-size: 13px;
-}
-.segmented-icon-btn,
 .canvas-action-group .ghost-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   font-size: 14px;
 }
 .sandbox-stage {
@@ -2513,7 +2722,7 @@ onBeforeUnmount(() => {
   }
   .section-right {
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
   }
@@ -2525,34 +2734,21 @@ onBeforeUnmount(() => {
     max-width: none;
   }
   .primary-action-btn,
+  .deploy-work-link,
   .ghost-text-btn,
   .more-actions,
   .back-to-apps {
     min-height: 40px;
   }
-  .mobile-workspace-tabs {
-    display: flex;
+  .deploy-feedback-bar {
+    padding: 8px 12px;
+    flex-wrap: wrap;
+  }
+  .mobile-tabs-bar {
     flex: none;
-    gap: 4px;
-    padding: 0 12px;
+    padding: 6px 12px;
     background: var(--ui-surface);
     border-bottom: 1px solid var(--ui-line);
-  }
-  .mobile-workspace-tabs button {
-  white-space: nowrap;
-    flex: 1;
-    min-height: 44px;
-    background: transparent;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    color: var(--ui-ink-soft);
-    font-size: 14px;
-    cursor: pointer;
-  }
-  .mobile-workspace-tabs button[aria-pressed='true'] {
-    color: var(--ui-accent);
-    border-bottom-color: var(--ui-accent);
-    font-weight: 600;
   }
   .workspace {
     flex-direction: row;
@@ -2576,7 +2772,7 @@ onBeforeUnmount(() => {
     display: none;
   }
   .preview-toolbar {
-    height: 44px;
+    height: 48px;
   }
   .preview-controls {
     gap: 8px;
@@ -2598,11 +2794,6 @@ onBeforeUnmount(() => {
     padding: 8px 12px;
     max-height: 140px;
     overflow: auto;
-  }
-}
-@media (min-width: 960px) and (max-width: 1150px) {
-  .viewport-switcher {
-    display: none;
   }
 }
 </style>

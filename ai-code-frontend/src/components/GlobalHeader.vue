@@ -179,12 +179,14 @@ const handleLogout = async () => {
 
 .nav-link.active::after {
   position: absolute;
-  right: 13px;
+  right: 12px;
   bottom: 0;
-  left: 13px;
-  height: 2px;
+  left: 12px;
+  height: 2.5px;
   content: '';
+  border-radius: 999px;
   background: var(--ui-accent);
+  transition: opacity 180ms ease;
 }
 
 .header-right {
@@ -204,16 +206,37 @@ const handleLogout = async () => {
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  padding: 4px 8px;
+  padding: 4px 12px 4px 6px;
   color: var(--ui-ink);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
+  background: var(--ui-glass-bg);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  border: 1px solid var(--ui-line);
+  border-radius: 999px;
+  box-shadow:
+    var(--ui-shadow-xs),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72);
   cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
 }
 
 .user-entry:hover {
-  background: var(--ui-surface-hover);
+  background: var(--ui-glass-pill);
+  border-color: var(--ui-accent-border);
+  box-shadow: var(--ui-glass-pill-shadow);
+}
+
+:global(.account-menu.ant-dropdown-menu) {
+  background: var(--ui-glass-bg-strong);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  border: 1px solid var(--ui-glass-border-tint);
+  border-radius: 12px !important;
+  box-shadow: var(--ui-glass-shadow) !important;
+  padding: 6px;
 }
 
 .user-name {
@@ -252,6 +275,10 @@ const handleLogout = async () => {
     display: inline-flex;
     min-width: 40px;
     height: 40px;
+  }
+
+  .user-entry {
+    padding: 4px 6px;
   }
 
   .user-name,

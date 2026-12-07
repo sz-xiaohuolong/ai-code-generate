@@ -140,14 +140,14 @@ const createApp = async () => {
   creating.value = true
   const selectedKnowledge = useKnowledge.value
   const generationMode = generationModeStore.defaultMode
-  const animation = promptInput.value?.vanish() ?? Promise.resolve()
+  // 粒子消散仅在请求等待期间运行，创建成功立即跳转，不为动效增加额外延迟。
+  promptInput.value?.vanish()
   creationError.value = ''
   creationRequestId.value = ''
   creationTraceOpen.value = false
   try {
     const res = await addApp({ initPrompt, generationMode })
     if (res.data.code === 0 && res.data.data) {
-      await animation
       rememberFirstKnowledgeRequest(String(res.data.data), selectedKnowledge)
       await router.push(`/app/chat/${res.data.data}`)
     } else {
@@ -451,14 +451,15 @@ onMounted(loadFeaturedApps)
 .prompt-box {
   position: relative;
   padding: 0 0 18px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(147, 197, 253, 0.36);
+  background: linear-gradient(180deg, var(--ui-glass-bg-strong) 0%, rgba(244, 248, 255, 0.82) 100%);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid var(--ui-glass-border-tint);
   border-radius: 24px;
   box-shadow:
-    0 14px 40px -14px rgba(37, 99, 235, 0.16),
-    0 4px 14px -4px rgba(15, 23, 42, 0.05);
+    0 16px 40px -14px rgba(37, 99, 235, 0.16),
+    0 4px 14px -4px rgba(15, 23, 42, 0.06),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.84);
   text-align: left;
   transition:
     border-color 240ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -468,7 +469,8 @@ onMounted(loadFeaturedApps)
   border-color: rgba(37, 99, 235, 0.45);
   box-shadow:
     0 18px 46px -14px rgba(37, 99, 235, 0.24),
-    0 0 0 3px rgba(59, 130, 246, 0.14);
+    0 0 0 3px rgba(59, 130, 246, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.92);
 }
 .prompt-options {
   display: flex;
@@ -477,20 +479,35 @@ onMounted(loadFeaturedApps)
   padding: 0 22px;
 }
 .prompt-options :deep(.ant-segmented) {
-  background: var(--ui-surface-muted);
-  padding: 3px;
+  background: var(--ui-glass-bg-muted);
+  backdrop-filter: var(--ui-glass-blur);
+  -webkit-backdrop-filter: var(--ui-glass-blur);
+  padding: 4px;
+  border: 1px solid var(--ui-glass-border-tint);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
   color: var(--ui-ink-soft);
   border-radius: 999px;
 }
 .prompt-options :deep(.ant-segmented-item) {
   border-radius: 999px;
+  transition: color 180ms ease;
+}
+.prompt-options :deep(.ant-segmented-item:has(.ant-segmented-item-input:focus-visible)) {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
 }
 .prompt-options :deep(.ant-segmented-item-selected),
 .prompt-options :deep(.ant-segmented-thumb) {
-  color: var(--ui-ink);
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-xs);
+  color: var(--ui-accent);
+  font-weight: 600;
+  background: var(--ui-glass-pill);
+  box-shadow: var(--ui-glass-pill-shadow);
   border-radius: 999px;
+}
+.prompt-options :deep(.ant-segmented-thumb) {
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .prompt-options :deep(.ant-segmented-item:hover:not(.ant-segmented-item-disabled)) {
   color: var(--ui-ink);
@@ -531,7 +548,9 @@ onMounted(loadFeaturedApps)
   border-radius: 999px;
   background: var(--ui-action);
   border-color: var(--ui-action);
-  box-shadow: var(--ui-shadow-action);
+  box-shadow:
+    var(--ui-shadow-action),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.24);
   color: var(--ui-on-accent);
   font-weight: 600;
 }
@@ -541,7 +560,7 @@ onMounted(loadFeaturedApps)
   border-color: var(--ui-action-hover);
 }
 .kbd-hint {
-  color: var(--ui-ink-faint);
+  color: var(--ui-ink-soft);
   font-size: 11px;
 }
 .sample-list {
@@ -557,10 +576,14 @@ onMounted(loadFeaturedApps)
   gap: 12px;
   min-height: 38px;
   padding: 8px 16px;
-  background: rgba(255, 255, 255, 0.86);
-  border: 1px solid var(--ui-line);
+  background: var(--ui-glass-bg);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  border: 1px solid var(--ui-glass-border-tint);
   border-radius: 999px;
-  box-shadow: var(--ui-shadow-xs);
+  box-shadow:
+    var(--ui-shadow-xs),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72);
   color: var(--ui-ink-soft);
   font-size: 12px;
   cursor: pointer;
