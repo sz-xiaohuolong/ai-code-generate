@@ -73,3 +73,5 @@ B05／B08／B10 的数字只表示新预览已呈现，不能当作固定业务�
 - 本地预算预检：`live-slots-green.log`、`s2-preflight-final.log`、`s2-preflight-final-result.json`。故障预检的 Maven 质量失败是预期场景，其专用检查脚本确认 4 次后不再出站、六样本和未执行记录完整。
 
 本轮常规回归、独立实例清理与远程同步结果继续维护在 [VERIFICATION.md](VERIFICATION.md)。
+
+实现与结果提交 `75b02024a2ab1e934ab923d9b96be83fbf4fc734` 已同步 `origin/main` 并核对完整哈希，未部署；后续仅同步验收回执，不追加真实模型批次。
