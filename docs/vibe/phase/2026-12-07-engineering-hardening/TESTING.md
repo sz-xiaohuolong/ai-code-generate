@@ -93,3 +93,23 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_compar
 ```
 
 这会使用本机业务配置并可能产生费用；该命令仅作维护者操作入口，本轮未执行。需要真实质量或端到端耗时验收时，优先按架构复核 S2 使用带实际出站预算的独立评测入口，不能开启整套真实测试冒充小额预算。
+
+## S2 真实页面批次与离线补查
+
+本轮已经使用完批准的 24 次真实模型请求。以下为入口说明，不能重置原批次后自动再次执行；新真实批次需要相应的新预算和独立证据目录。普通 `mvn test` 默认跳过页面测量与离线产物复查，不会因此隐式调用真实供应商。
+
+真实页面模式显式增加 `generation.browser.live=true`、`generation.browser.max-model-calls`（1～24）及 `generation.browser.deadline-seconds`（1～600），只选择 `GenerationLatencyBrowserTest#measuresBrowserSubmissionToVerifiedInteractivePreview`。默认固定六个开发样本 B01、B03、B05、B08、B10、B12，拒绝静默改成小子集；失败与预算未执行的记录持续保留在六样本分母中。
+
+`LiveBrowserModels` 从子进程环境读取四个槽位 `S2_PRIMARY_*`、`S2_ROUTING_*`、`S2_STANDARD_*`、`S2_REASONING_*`，各槽位必须显式提供 `BASE_URL`、`API_KEY`、`NAME`、`MAX_OUTPUT_TOKENS`，输出上限限定为 1～4096；可选 `THINKING=enabled|disabled`。各供应商使用原 `EvaluationLiveModels` HTTP 客户端、共享同一预算，失败请求、回退、工具续调均计数，SDK 重试与重定向关闭。凭据通过内存解析本机配置并只传给子进程，不能填入命令或报告。
+
+独立 CLI 的 `EvaluationLiveModels` 也支持可选 `EVAL_MODEL_THINKING=enabled|disabled`；不设置时保留供应商默认值。该参数已用真实本地 HTTP／SSE 请求正文验证，没有为此访问付费供应商。
+
+已保存的 S2 产物可离线复查，下面的命令不会调用生成模型或修改原报告：
+
+```bash
+./mvnw -o -Dtest=S2SavedArtifactReplayTest \
+  -Dgeneration.s2.replay=true \
+  -Dgeneration.s2.root=<本轮 s2-live 证据绝对目录> test
+```
+
+该测试针对本轮 B05／B08／B10 的具体产物与原摘要，不是通用新验收标准。结果写入独立的 `offline-diagnostics.json`，原固定断言和原始判定保留。再次复查时使用新的离线证据副本，避免覆盖旧截图。实际输入、用量和限制见 [S2_REAL_MEASUREMENT.md](S2_REAL_MEASUREMENT.md)。

@@ -92,13 +92,15 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 真实页面、MVC、任务和交付的点击到可用测量；模型固定，不读取业务配置或凭据。 */
+/** 真实页面点击到可用测量；默认固定模型，真实模式显式读取专用环境并受批次预算限制。 */
 @EnabledIfSystemProperty(named = "generation.browser.measure", matches = "true")
 class GenerationLatencyBrowserTest {
     private static final String API_BASE = System.getProperty("generation.browser.api-base", "http://127.0.0.1:18082/api");
     private static final Path FRONTEND = Path.of(System.getProperty("generation.browser.frontend.root", "ai-code-frontend/dist"));
     private static final Path OUTPUT = Path.of(System.getProperty("generation.browser.output", ".evidence/engineering-hardening-20261207/ui-latency"));
     private static final boolean WITH_KNOWLEDGE = Boolean.getBoolean("generation.browser.knowledge");
+    private static final boolean LIVE = Boolean.getBoolean("generation.browser.live");
+    private static EvaluationBudget measurementBudget;
     private static EvaluationRuntime activeRuntime;
     private static KnowledgeBrowserFixture activeKnowledge;
     private enum Failure { NONE, REJECT, LOST_RESPONSE }
@@ -120,7 +122,7 @@ class GenerationLatencyBrowserTest {
     private static volatile boolean staleReadDelivered;
     @TempDir Path temporary;
 
-    @Test @Timeout(value = 6, unit = TimeUnit.MINUTES)
+    @Test @Timeout(value = 12, unit = TimeUnit.MINUTES)
     void measuresBrowserSubmissionToVerifiedInteractivePreview() throws Exception {
         submissionFailure = Failure.NONE; submissionCalls = null;
         assertTrue(API_BASE.matches("http://127\\.0\\.0\\.1:[0-9]+/api"));
@@ -133,15 +135,22 @@ class GenerationLatencyBrowserTest {
         if (WITH_KNOWLEDGE) assertTrue(configuration.schema().startsWith("generation_evaluation_kbui_"), "知识矩阵必须使用另建的一次性专用库");
         var dataset = EvaluationDataset.load(Path.of("evaluation")).freeze(temporary.resolve("inputs"));
         var business = dataset.cases().stream().filter(sample -> "business".equals(sample.category())).toList();
+        var candidates = LIVE ? business.stream().filter(sample -> "development".equals(sample.split())).toList() : business;
         String requested = System.getProperty("generation.browser.cases", "");
-        Set<String> selected = requested.isBlank() ? business.stream().map(EvaluationDataset.Case::caseId).collect(java.util.stream.Collectors.toSet())
+        Set<String> selected = requested.isBlank() ? candidates.stream().map(EvaluationDataset.Case::caseId).collect(java.util.stream.Collectors.toSet())
                 : Set.copyOf(Arrays.asList(requested.split(",")));
+        if (LIVE) {
+            assertFalse(WITH_KNOWLEDGE, "S2 只运行已批准的知识关闭六样本");
+            assertEquals(Set.of("B01", "B03", "B05", "B08", "B10", "B12"), selected);
+        }
         assertFalse(selected.isEmpty());
         assertTrue(business.stream().map(EvaluationDataset.Case::caseId).toList().containsAll(selected), "只允许固定业务用例");
         Files.createDirectories(OUTPUT);
         var report = new LinkedHashMap<String, Object>();
         var measurements = new ArrayList<Map<String, Object>>();
-        report.put("scope", "受控模型下，从实际页面提交到已发布预览可交互；不是供应商实测或提速比较");
+        report.put("scope", LIVE ? "真实模型，从页面提交到成功版本预览可交互；单批次，不构成前后提速比较"
+                : "受控模型下，从实际页面提交到已发布预览可交互；不是供应商实测或提速比较");
+        report.put("mode", LIVE ? "live" : "fixture");
         report.put("source", EvaluationProvenance.source(Path.of(".")));
         report.put("environment", EvaluationProvenance.environment(Path.of(".")));
         report.put("frontendDigest", TraceArtifacts.digest(FRONTEND));
@@ -149,13 +158,28 @@ class GenerationLatencyBrowserTest {
         report.put("assertionDigest", dataset.assertionDigest());
         report.put("selectedCases", business.stream().map(EvaluationDataset.Case::caseId).filter(selected::contains).toList());
         report.put("useKnowledge", WITH_KNOWLEDGE);
-        report.put("limitations", List.of("固定模型与素材；不含真实供应商质量及等待", "会话为本地 Tomcat 会话；未启用生产 Redis Session 与 AOP 限流",
+        report.put("limitations", List.of(LIVE ? "真实模型；素材和封面边界受控；无真实模型前后配对基线" : "固定模型与素材；不含真实供应商质量及等待", "会话为本地 Tomcat 会话；未启用生产 Redis Session 与 AOP 限流",
                 "每个场景一次，不能据此估计稳定 P95 或整体提速", WITH_KNOWLEDGE
                         ? "已发布资料与向量／查询模型返回受控；真实知识存储、检索选择、来源接口、构建与浏览器执行；不证明真实语义相关性"
                         : "知识库关闭；知识开启组合另行显式运行"));
         report.put("measurements", measurements);
-        var budget = new EvaluationBudget(200, Duration.ofMinutes(5));
-        try (var database = EvaluationDatabase.open(configuration, Path.of("."))) {
+        long maxCalls = LIVE ? Long.getLong("generation.browser.max-model-calls", 0L) : 200;
+        long seconds = LIVE ? Long.getLong("generation.browser.deadline-seconds", 0L) : 300;
+        if (LIVE) {
+            assertTrue(maxCalls > 0 && maxCalls <= 24); assertTrue(seconds > 0 && seconds <= 600);
+            for (var sample : candidates) {
+                var pending = new LinkedHashMap<String, Object>();
+                pending.put("caseId", sample.caseId()); pending.put("generationMode", sample.generationMode());
+                pending.put("codeGenType", sample.codeGenType()); pending.put("operation", sample.operation());
+                pending.put("status", "NOT_EXECUTED"); measurements.add(pending);
+            }
+        }
+        var budget = new EvaluationBudget(maxCalls, Duration.ofSeconds(seconds)); measurementBudget = budget;
+        report.put("maximumModelCalls", maxCalls); report.put("deadlineSeconds", seconds);
+        writeReport(report, false);
+        try (var live = LIVE ? new LiveBrowserModels(System.getenv(), budget) : null;
+             var database = EvaluationDatabase.open(configuration, Path.of("."))) {
+            if (live != null) report.put("models", live.metadata());
             if (WITH_KNOWLEDGE) {
                 Path migration = Path.of("sql/migrations/20261107_private_knowledge.sql");
                 var jdbc = new org.springframework.jdbc.core.JdbcTemplate(database.dataSource());
@@ -166,10 +190,16 @@ class GenerationLatencyBrowserTest {
             }
             for (var sample : business) {
                 if (!selected.contains(sample.caseId())) continue;
+                if (LIVE) {
+                    try { budget.checkActive(); } catch (EvaluationBudget.Exhausted stopped) { continue; }
+                }
+                var row = LIVE ? measurements.stream().filter(value -> sample.caseId().equals(value.get("caseId"))).findFirst().orElseThrow()
+                        : new LinkedHashMap<String, Object>();
+                long callsBefore = budget.modelCalls();
                 var knowledge = WITH_KNOWLEDGE ? new KnowledgeBrowserFixture(database.dataSource(), sample.caseId()) : null;
-                var models = new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget);
+                var models = live != null ? live.models() : new EvaluationFixtureModels(sample, dataset.fixture(sample)).models(budget);
                 try (var runtime = EvaluationRuntime.open(database.dataSource(), temporary.resolve(sample.caseId()),
-                        knowledge == null ? models : knowledge.models(models), Duration.ofMinutes(1), false)) {
+                        knowledge == null ? models : knowledge.models(models), LIVE ? budget.remaining() : Duration.ofMinutes(1), false)) {
                     activeRuntime = runtime; activeKnowledge = knowledge;
                     ApplicationContext parent = (ApplicationContext) ReflectionTestUtils.getField(runtime, "context");
                     assertNotNull(parent);
@@ -211,6 +241,7 @@ class GenerationLatencyBrowserTest {
                                 assertEquals(TaskStatus.SUCCEEDED, terminal.getStatus(), terminal.getMessage());
                             }
                             Map<String, Object> ready = awaitPreview(browser, "vue_project".equals(sample.codeGenType()), budget);
+                            if (LIVE) row.putAll(ready);
                             Long appId = Long.parseLong(browser.getCurrentUrl().substring(browser.getCurrentUrl().lastIndexOf('/') + 1));
                             App app = runtime.apps().getById(appId);
                             assertEquals(sample.generationMode(), app.getGenerationMode());
@@ -227,6 +258,7 @@ class GenerationLatencyBrowserTest {
                             }
                             browser.switchTo().frame(browser.findElement(By.cssSelector("iframe.preview-frame")));
                             var checks = new ArrayList<EvaluationBrowser.Step>();
+                            if (LIVE) row.put("businessChecks", checks);
                             var verifier = new EvaluationBrowser(Duration.ofSeconds(5));
                             for (var check : dataset.assertions(sample).checks()) {
                                 var result = verifier.execute(browser, check, checks.size() + 1, budget);
@@ -237,7 +269,6 @@ class GenerationLatencyBrowserTest {
                             GenerationTrace trace = awaitTrace(runtime, () -> runtime.traces().byTask(task.getId()));
                             assertEquals("SUCCEEDED", trace.getExecutionStatus());
                             assertEquals("COMPLETE", trace.getRecordingStatus());
-                            var row = new LinkedHashMap<String, Object>();
                             row.put("caseId", sample.caseId()); row.put("generationMode", sample.generationMode());
                             row.put("codeGenType", sample.codeGenType()); row.put("operation", sample.operation());
                             row.putAll(ready); row.put("taskDurationMs", trace.getDurationMs()); row.put("browserVersion", ((ChromeDriver) browser).getCapabilities().getBrowserVersion());
@@ -252,20 +283,36 @@ class GenerationLatencyBrowserTest {
                                         .anyMatch(element -> element.getText().equals(knowledge.text())));
                                 row.put("knowledgeReferenceVisible", true);
                             }
-                            row.put("status", "PASS"); measurements.add(row);
+                            row.put("status", "PASS"); if (!LIVE) measurements.add(row);
                             Files.write(OUTPUT.resolve(sample.caseId() + ".png"), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
-                            writeReport(report, measurements.size() == selected.size());
+                            writeReport(report, !LIVE && measurements.size() == selected.size());
                         } catch (Exception | AssertionError error) {
+                            browser.switchTo().defaultContent();
                             Files.writeString(OUTPUT.resolve(sample.caseId() + "-page.html"), browser.getPageSource());
                             Files.writeString(OUTPUT.resolve(sample.caseId() + "-console.log"), browser.manage().logs().get("browser").getAll().toString());
+                            if (LIVE) {
+                                Files.write(OUTPUT.resolve(sample.caseId() + "-failed.png"), ((TakesScreenshot) browser).getScreenshotAs(OutputType.BYTES));
+                                row.put("failedAfterMs", ((JavascriptExecutor) browser).executeScript("return window.__generationSubmissionStart ? performance.now()-window.__generationSubmissionStart : null"));
+                                row.put("status", budget.stopReason() == null ? "FAIL" : "STOPPED");
+                                row.put("errorClass", error.getClass().getSimpleName());
+                            }
                             writeReport(report, false);
-                            throw error;
+                            if (!LIVE) throw error;
                         } finally { browser.quit(); }
                     } finally { backend.stop(); }
+                    if (LIVE) {
+                        try { captureLiveEvidence(runtime, database.dataSource(), sample, row); }
+                        catch (Exception error) { row.put("status", "ERROR"); row.put("evidenceErrorClass", error.getClass().getSimpleName()); budget.requestStop(); }
+                    }
+                    if (LIVE) row.put("wireModelCalls", budget.modelCalls() - callsBefore);
                 } finally { activeRuntime = null; activeKnowledge = null; }
+                if (LIVE) writeReport(report, false);
             }
+        } finally {
+            if (LIVE) writeReport(report, measurements.stream().noneMatch(row -> "NOT_EXECUTED".equals(row.get("status"))));
         }
         assertEquals(selected.size(), measurements.size());
+        if (LIVE) assertTrue(measurements.stream().allMatch(row -> "PASS".equals(row.get("status"))), "真实六样本报告已保留，存在失败或未执行");
     }
 
     @Test @Timeout(90)
@@ -301,7 +348,7 @@ class GenerationLatencyBrowserTest {
     }
 
     private void checkSubmissionRecovery(Failure failure, boolean deniedStorage) throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(WITH_KNOWLEDGE, "恢复检查使用原知识关闭夹具；知识矩阵独立运行");
+        org.junit.jupiter.api.Assumptions.assumeFalse(WITH_KNOWLEDGE || LIVE, "恢复检查使用原受控知识关闭夹具");
         String url = System.getProperty("evaluation.test.mysql.url"); assertNotNull(url);
         assertTrue(url.startsWith("jdbc:mysql://127.0.0.1:"));
         var configuration = EvaluationDatabaseConfig.from(Map.of("EVAL_JDBC_URL", url, "EVAL_JDBC_USER", "root", "EVAL_JDBC_PASSWORD", ""));
@@ -417,8 +464,10 @@ class GenerationLatencyBrowserTest {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> awaitPreview(WebDriver browser, boolean vue, EvaluationBudget budget) {
-        return (Map<String, Object>) new WebDriverWait(browser, Duration.ofSeconds(45)).pollingEvery(Duration.ofMillis(20)).until(driver -> {
+        return (Map<String, Object>) new WebDriverWait(browser, LIVE ? budget.remaining() : Duration.ofSeconds(45)).pollingEvery(Duration.ofMillis(LIVE ? 50 : 20)).until(driver -> {
             budget.checkActive();
+            if (LIVE && (!driver.findElements(By.cssSelector(".creation-diagnostic,button.error-retry-btn")).isEmpty()))
+                throw new AssertionError("页面报告创建或生成失败");
             return ((JavascriptExecutor) driver).executeScript("""
                 const f=document.querySelector('iframe.preview-frame');
                 if(!f || !f.contentDocument || !f.contentWindow.location.pathname.startsWith('/api/static/v_')) return null;
@@ -466,7 +515,48 @@ class GenerationLatencyBrowserTest {
 
     private void writeReport(Map<String, Object> report, boolean complete) throws IOException {
         report.put("complete", complete);
+        if (measurementBudget != null) {
+            report.put("wireModelCalls", measurementBudget.modelCalls());
+            report.put("stopReason", measurementBudget.stopReason());
+        }
         Files.writeString(OUTPUT.resolve("report.json"), EvaluationReport.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(report));
+    }
+
+    private void captureLiveEvidence(EvaluationRuntime runtime, javax.sql.DataSource dataSource, EvaluationDataset.Case sample,
+                                     Map<String, Object> row) throws Exception {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        var apps = jdbc.queryForList("SELECT id FROM app WHERE userId=?", Long.class, runtime.user().getId());
+        if (!apps.isEmpty()) {
+            var task = runtime.tasks().current(apps.getFirst(), runtime.user());
+            if (task != null && !task.getStatus().terminal()) {
+                runtime.tasks().stop(task.getId(), runtime.user());
+                long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (!task.getStatus().terminal() && System.nanoTime() < end) {
+                    TimeUnit.MILLISECONDS.sleep(50); task = runtime.tasks().get(task.getId(), runtime.user());
+                }
+            }
+            if (task != null) {
+                row.put("generationOutcome", task.getStatus()); row.put("taskId", task.getId());
+                Path source = runtime.workspace().taskRoot(task.getAppId(), task.getId());
+                if (task.getStatus().terminal() && Files.isDirectory(source)) {
+                    var artifact = EvaluationArtifacts.freeze(source, OUTPUT.resolve("artifacts").resolve(sample.caseId()));
+                    row.put("artifactDigest", artifact.digest());
+                }
+            }
+        }
+        runtime.recorder().awaitIdle(Duration.ofSeconds(3));
+        var traces = new ArrayList<Map<String, Object>>();
+        for (String id : jdbc.queryForList("SELECT trace_id FROM generation_trace WHERE user_id=? ORDER BY started_at,trace_id", String.class, runtime.user().getId())) {
+            var root = runtime.traces().find(id); var steps = new ArrayList<com.xhl.aicodegenerate.entity.GenerationTraceStep>();
+            long cursor = 0;
+            while (steps.size() < 10_000) {
+                var page = runtime.steps().list(id, cursor, 200); steps.addAll(page);
+                if (page.size() < 200) break; cursor = page.getLast().getStepNo();
+            }
+            traces.add(Map.of("root", root, "steps", steps));
+        }
+        Files.writeString(OUTPUT.resolve(sample.caseId() + "-traces.json"), EvaluationReport.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(traces));
+        row.put("traceEvidence", sample.caseId() + "-traces.json");
     }
 
     private WebDriver browser() {

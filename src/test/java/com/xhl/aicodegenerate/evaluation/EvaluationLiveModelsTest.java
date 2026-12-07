@@ -22,6 +22,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 使用真实 SDK 与本地 HTTP/SSE 协议，证明出站计数与请求上限，不访问付费供应商。 */
 class EvaluationLiveModelsTest {
+    @Test void explicitThinkingAndOutputLimitReachBothWireProtocols() throws Exception {
+        var calls = new AtomicInteger();
+        var bodies = new java.util.concurrent.CopyOnWriteArrayList<cn.hutool.json.JSONObject>();
+        var server = server(calls, 200, bodies);
+        var env = new java.util.HashMap<>(environment(server));
+        env.put("EVAL_MODEL_MAX_OUTPUT_TOKENS", "4096");
+        env.put("EVAL_MODEL_THINKING", "disabled");
+        try (var live = EvaluationLiveModels.from(env, new EvaluationBudget(2, Duration.ofSeconds(10)))) {
+            live.models().primary().chat(request());
+            streaming(live.models().standard()).get(3, TimeUnit.SECONDS);
+            assertEquals(2, bodies.size());
+            for (var body : bodies) {
+                assertEquals(4096, body.getInt("max_tokens"));
+                assertNotNull(body.getJSONObject("thinking"), "显式思考模式必须出现在实际请求正文");
+                assertEquals("disabled", body.getJSONObject("thinking").getStr("type"));
+            }
+        } finally { server.stop(0); }
+    }
+
     @Test void everySlotSharesWireBudgetAndNoExtraRequestEscapesLimit() throws Exception {
         var calls = new AtomicInteger();
         var server = server(calls, 200);
@@ -133,12 +152,17 @@ class EvaluationLiveModelsTest {
     }
 
     private static HttpServer server(AtomicInteger calls, int status) throws Exception {
+        return server(calls, status, null);
+    }
+    private static HttpServer server(AtomicInteger calls, int status, java.util.List<cn.hutool.json.JSONObject> bodies) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             calls.incrementAndGet();
             try {
                 String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                boolean streaming = cn.hutool.json.JSONUtil.parseObj(request).getBool("stream", false);
+                var parsed = cn.hutool.json.JSONUtil.parseObj(request);
+                if (bodies != null) bodies.add(parsed);
+                boolean streaming = parsed.getBool("stream", false);
                 String body = streaming
                         ? "data: {\"id\":\"local\",\"model\":\"local\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
                         : "{\"id\":\"local\",\"model\":\"local\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"完成\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}";

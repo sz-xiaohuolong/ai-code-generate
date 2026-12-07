@@ -115,6 +115,7 @@ public final class EvaluationMain {
                 库名必须为 generation_evaluation 或 generation_evaluation_加受限后缀，命令不会创建或删除数据库。
                 live 另需 EVAL_MODEL_BASE_URL、EVAL_MODEL_API_KEY、EVAL_MODEL_NAME；
                 可选 EVAL_ROUTING_MODEL_NAME、EVAL_REASONING_MODEL_NAME、EVAL_MODEL_MAX_OUTPUT_TOKENS、EVAL_MODEL_TIMEOUT_SECONDS。
+                EVAL_MODEL_THINKING 可显式设为 enabled 或 disabled；未设置时沿用供应商默认值。
                 fixture 不使用真实模型或外部素材工具；Vue 的 npm 安装仍可能访问依赖仓库。
                 退出码：0=全部符合预期；1=完整报告中存在质量失败；2=预算、停止、环境或证据未完整完成；3=启动前校验失败。
                 """);
