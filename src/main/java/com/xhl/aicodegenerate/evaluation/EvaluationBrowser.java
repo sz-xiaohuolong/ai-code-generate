@@ -164,7 +164,7 @@ public final class EvaluationBrowser {
         return new Result(load, business, steps, evidenceComplete, version, screenshot, diagnostics);
     }
 
-    private Step execute(WebDriver browser, EvaluationDataset.Check check, int number, EvaluationBudget budget) {
+    Step execute(WebDriver browser, EvaluationDataset.Check check, int number, EvaluationBudget budget) {
         String[] observed = {null};
         try {
             budget.checkActive();

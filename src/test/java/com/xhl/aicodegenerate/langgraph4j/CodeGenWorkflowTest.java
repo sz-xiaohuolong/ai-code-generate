@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.langgraph4j;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.constant.AppConstant;
 import com.xhl.aicodegenerate.entity.App;
 import com.xhl.aicodegenerate.entity.User;
@@ -18,6 +20,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @SpringBootTest
+@EnabledIfSystemProperty(named = "integration.live", matches = "true")
 class CodeGenWorkflowTest {
 
     @Resource

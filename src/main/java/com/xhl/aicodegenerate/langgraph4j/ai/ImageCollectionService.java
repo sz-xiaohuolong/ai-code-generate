@@ -2,6 +2,7 @@ package com.xhl.aicodegenerate.langgraph4j.ai;
 
 import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.UserMessage;
+import dev.langchain4j.service.V;
 
 /**
  * 图片收集 AI 服务。
@@ -15,5 +16,6 @@ public interface ImageCollectionService {
      * @return 图片资源说明文本
      */
     @SystemMessage(fromResource = "prompt/image-collection-system-prompt.txt")
-    String collectImages(@UserMessage String userPrompt);
+    @UserMessage("{{userPrompt}}")
+    String collectImages(@V("userPrompt") String userPrompt);
 }

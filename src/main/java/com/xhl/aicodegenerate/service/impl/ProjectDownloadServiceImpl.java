@@ -53,6 +53,9 @@ public class ProjectDownloadServiceImpl implements ProjectDownloadService {
      * @return 是否允许
      */
     private boolean isPathAllowed(Path projectRoot, Path fullPath) {
+        if (java.nio.file.Files.isSymbolicLink(fullPath)) {
+            return false;
+        }
         // 获取相对路径
         Path relativePath = projectRoot.relativize(fullPath);
         // 检查路径中的每一部分

@@ -40,8 +40,8 @@ public class PreviewVerifier {
                     }
                     String type = path.endsWith(".js") || path.endsWith(".mjs") ? "application/javascript" : path.endsWith(".css") ? "text/css" : path.endsWith(".svg") ? "image/svg+xml" : path.endsWith(".json") ? "application/json" : path.endsWith(".png") ? "image/png" : path.endsWith(".jpg") || path.endsWith(".jpeg") ? "image/jpeg" : path.endsWith(".webp") ? "image/webp" : path.endsWith(".woff2") ? "font/woff2" : "text/html";
                     exchange.getResponseHeaders().set("Content-Type", type + "; charset=UTF-8");
-                    byte[] bytes = Files.readAllBytes(file); exchange.sendResponseHeaders(200, bytes.length);
-                    exchange.getResponseBody().write(bytes);
+                    exchange.sendResponseHeaders(200, Files.size(file));
+                    Files.copy(file, exchange.getResponseBody());
                 } finally { exchange.close(); }
             });
             server.start();

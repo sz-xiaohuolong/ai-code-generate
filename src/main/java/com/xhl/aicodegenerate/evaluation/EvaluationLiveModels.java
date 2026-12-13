@@ -51,37 +51,43 @@ public final class EvaluationLiveModels implements AutoCloseable {
         }
         int tokens = integer(environment, "EVAL_MODEL_MAX_OUTPUT_TOKENS", 8192, 131072);
         int seconds = integer(environment, "EVAL_MODEL_TIMEOUT_SECONDS", 120, 600);
+        String thinking = environment.get("EVAL_MODEL_THINKING");
+        if (thinking != null && !Set.of("enabled", "disabled").contains(thinking))
+            throw new EvaluationConfigurationException("EVAL_MODEL_THINKING 仅支持 enabled 或 disabled");
+        Map<String, Object> custom = thinking == null ? Map.of() : Map.of("thinking", Map.of("type", thinking));
         String normalized = baseUrl.replaceAll("/+$", "");
         var transport = new Transport(URI.create(normalized + "/chat/completions"), budget);
         Duration timeout = Duration.ofSeconds(seconds);
         try {
-            var primaryModel = synchronous(normalized, apiKey, primary, tokens, timeout, transport);
+            var primaryModel = synchronous(normalized, apiKey, primary, tokens, timeout, transport, custom);
             var routingModel = routing.equals(primary) ? primaryModel
-                    : synchronous(normalized, apiKey, routing, Math.min(tokens, 1024), timeout, transport);
-            var standardModel = streaming(normalized, apiKey, primary, tokens, timeout, transport);
+                    : synchronous(normalized, apiKey, routing, Math.min(tokens, 1024), timeout, transport, custom);
+            var standardModel = streaming(normalized, apiKey, primary, tokens, timeout, transport, custom);
             var reasoningModel = reasoning.equals(primary) ? standardModel
-                    : streaming(normalized, apiKey, reasoning, tokens, timeout, transport);
+                    : streaming(normalized, apiKey, reasoning, tokens, timeout, transport, custom);
+            var metadata = new java.util.LinkedHashMap<String, Object>(Map.of("providerHost", base.getHost(),
+                    "endpointDigest", cn.hutool.crypto.digest.DigestUtil.sha256Hex(normalized), "primaryModel", primary,
+                    "routingModel", routing, "reasoningModel", reasoning, "temperature", 0.0, "maxOutputTokens", tokens,
+                    "requestTimeoutSeconds", seconds, "sdkRetries", 0, "redirects", false));
+            metadata.put("thinking", thinking == null ? "provider-default" : thinking);
             // 真实模式只在 HTTP 出站处预占；不能再套 fixture 的模型级计数包装，避免重复计数。
             return new EvaluationLiveModels(transport, new EvaluationModelSet(primaryModel, routingModel, standardModel, reasoningModel),
-                    Map.of("providerHost", base.getHost(), "endpointDigest", cn.hutool.crypto.digest.DigestUtil.sha256Hex(normalized),
-                            "primaryModel", primary, "routingModel", routing, "reasoningModel", reasoning,
-                            "temperature", 0.0, "maxOutputTokens", tokens, "requestTimeoutSeconds", seconds,
-                            "sdkRetries", 0, "redirects", false));
+                    metadata);
         } catch (RuntimeException error) {
             transport.close();
             throw new EvaluationConfigurationException("无法初始化显式评测模型，请检查模型参数");
         }
     }
 
-    private static OpenAiChatModel synchronous(String base, String key, String name, int tokens, Duration timeout, Transport transport) {
+    private static OpenAiChatModel synchronous(String base, String key, String name, int tokens, Duration timeout, Transport transport, Map<String, Object> custom) {
         return OpenAiChatModel.builder().baseUrl(base).apiKey(key).modelName(name).temperature(0.0).maxTokens(tokens)
                 .timeout(timeout).maxRetries(0).logRequests(false).logResponses(false)
-                .httpClientBuilder(transport.builder()).build();
+                .httpClientBuilder(transport.builder()).customParameters(custom).build();
     }
-    private static OpenAiStreamingChatModel streaming(String base, String key, String name, int tokens, Duration timeout, Transport transport) {
+    private static OpenAiStreamingChatModel streaming(String base, String key, String name, int tokens, Duration timeout, Transport transport, Map<String, Object> custom) {
         return OpenAiStreamingChatModel.builder().baseUrl(base).apiKey(key).modelName(name).temperature(0.0).maxTokens(tokens)
                 .timeout(timeout).logRequests(false).logResponses(false).returnThinking(true).sendThinking(true, "reasoning_content")
-                .accumulateToolCallId(false).httpClientBuilder(transport.builder()).build();
+                .accumulateToolCallId(false).httpClientBuilder(transport.builder()).customParameters(custom).build();
     }
     private static String required(Map<String, String> environment, String key) {
         String value = environment.get(key);

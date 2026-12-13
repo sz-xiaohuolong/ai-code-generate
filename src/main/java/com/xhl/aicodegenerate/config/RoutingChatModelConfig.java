@@ -40,6 +40,7 @@ public class RoutingChatModelConfig {
             return primaryChatModel;
         }
         return OpenAiChatModel.builder()
+                .httpClientBuilder(dev.langchain4j.http.client.spring.restclient.SpringRestClient.builder())
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .modelName(modelName)

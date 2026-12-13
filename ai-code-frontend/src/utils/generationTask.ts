@@ -45,6 +45,16 @@ export type TaskChatMessage = {
 export const isTaskActive = (status: TaskStatus): boolean =>
   status === 'STARTING' || status === 'RUNNING' || status === 'STOPPING'
 
+export const isStaleTaskSnapshot = (current: GenerationTask | null, incoming: GenerationTask): boolean => {
+  if (!current) return false
+  if (current.id === incoming.id) {
+    return Number(incoming.revision) < Number(current.revision)
+      || (!isTaskActive(current.status) && isTaskActive(incoming.status))
+  }
+  return current.createdAt != null && incoming.createdAt != null
+    && Number(incoming.createdAt) < Number(current.createdAt)
+}
+
 /** 快照替换聚合输出；恢复时复用已有历史，避免重复追加一轮对话。 */
 export const applyTaskSnapshot = (messages: TaskChatMessage[], task: GenerationTask): void => {
   let current = messages.find((item) => item.role === 'ai' && (item.taskId === task.id || item.clientRequestId === task.clientRequestId

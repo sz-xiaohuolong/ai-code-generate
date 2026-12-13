@@ -64,6 +64,32 @@ class AppGenerationModeTest {
     }
 
     @Test
+    void shouldRejectOversizedInitialRequirementBeforeRoutingOrSaving() {
+        AppAddRequest request = new AppAddRequest();
+        request.setInitPrompt("字".repeat(20_001));
+        assertThatThrownBy(() -> service.addApp(request, owner))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("20000");
+        assertThat(savedApp.get()).isNull();
+        verifyNoInteractions(ReflectionTestUtils.getField(service, "aiCodeGenTypeRoutingService"));
+    }
+
+    @Test
+    void shouldKeepCompleteInitialRequirementAtTheSupportedLimit() {
+        AppAddRequest request = new AppAddRequest();
+        request.setInitPrompt("字".repeat(20_000));
+        service.addApp(request, owner);
+        assertThat(savedApp.get().getInitPrompt()).isEqualTo(request.getInitPrompt());
+    }
+
+    @Test
+    void generatedAppNameDoesNotSplitSupplementaryCharacters() {
+        AppAddRequest request = new AppAddRequest();
+        request.setInitPrompt("12345678901🌏订单页面");
+        service.addApp(request, owner);
+        assertThat(savedApp.get().getAppName()).isEqualTo("12345678901🌏");
+    }
+
+    @Test
     void shouldRejectUnknownModeInsteadOfSilentlyFallingBack() {
         AppAddRequest request = JSONUtil.toBean(
                 "{\"initPrompt\":\"个人作品集\",\"generationMode\":\"unknown\"}", AppAddRequest.class);

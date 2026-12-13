@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.evaluation;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +15,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 仅在显式给出的测试服务器创建随机专用库，不读取业务配置。 */
+@EnabledIfSystemProperty(named = "evaluation.test.mysql.url", matches = ".+")
 class EvaluationDatabaseTest {
     private JdbcTemplate server;
     private JdbcTemplate jdbc;

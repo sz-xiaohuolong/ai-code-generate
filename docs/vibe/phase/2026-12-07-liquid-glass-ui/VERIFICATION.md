@@ -67,3 +67,11 @@
 首页与工作台在 `1440 / 1024 / 834 / 390 / 320px` 下无横向溢出；`834 / 390 / 320px` 工作区三个按钮高度均为 `44px`，三种设备选中底板与按钮几何误差均为 `0px`。最终摘要为 `.evidence/liquid-glass-ui-20261207/final-verification-summary.json`，主日志为 `final-unit.log`、`final-build.log`、`final-eslint.log`、`final-format.log`、`final-browser.log`、`final-workbench-regression.log`、`final-knowledge-current-theme.log`、`final-supplementary.log`；最终 UI 截图及结果位于 `final-browser/`，五宽度结果位于 `final-supplementary/`。
 
 以上为桌面 Chrome 与窄视口的受控验证，未单独实测真机触屏，未调用真实后端、供应商模型或执行部署。Git 同步目标为 `origin/t3/liquid-glass-ui-optimization`；完整提交与远程一致性由父代理在推送后核对并报告。
+
+## 6. 合并 main 的回归（2026-12-13）
+
+用户批准将 UI 提交 `442bf9f` 与远程 main `128425e` 合并。首页保留首次任务提前启动和无动画阻塞跳转；工作台同时保留消息组件、分页游标、SSE 实例检查、请求代次与部署状态隔离。四个冲突文件已逐处处理。
+
+合并结果验证：前端单测 32 项通过，类型/生产构建和改动文件 ESLint 通过；UI 12 项、工作台 8 项及知识库当前浅色适配 18 项通过；补充浏览器确认任务在详情前启动且仅一次、知识开关和稳定请求 ID 保留、成功预览与待处理记录清理正确。后端最终全量 402 项：350 通过、52 条件跳过、零错误/失败。首轮 Redis 临时连接错误保留原日志，相关单类 6 项及全量复跑均通过，未改变测试或后端源码来消除该错误。
+
+原始日志在 `.evidence/main-merge-20261213/`；工作树清理前归档至主目录 `.evidence/worktree-cleanup-20261213/`。知识库回归继续使用前文说明的浅色适配副本，未宣称历史暗色脚本原样通过；无真实供应商、业务库或部署验收。本次同步目标为 `origin/main`，分支清理不删除尚未跟踪的历史验收日志。

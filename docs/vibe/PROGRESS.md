@@ -1,5 +1,13 @@
 # 当前进度
 
+## UI 与性能分支合并（2026-12-13）
+
+用户批准将液态玻璃 UI 分支合入 `main` 并清理已合并工作树。本次以远程 `main` 的 `128425e` 与 UI 提交 `442bf9f` 合并，保留主分支的首次任务提前启动、稳定请求标识、分页游标、消息渲染与 SSE 来源检查，也保留玻璃控件、部署反馈、路由与请求序号隔离。四个冲突文件逐处合并，没有整文件覆盖任一侧功能。
+
+合并结果：前端 32 项单测、类型与生产构建、改动文件 ESLint 通过；本阶段 UI 12 项、既有工作台 8 项、知识库当前浅色适配 18 项受控浏览器检查通过；另验证首次任务在应用详情前发起、只提交一次、知识选择与稳定请求 ID 保留、成功预览可用。后端全量最终 402 项中 350 通过、52 按条件跳过，零失败与错误；首轮临时 Redis 连接错误的原日志保留，单类及全量复跑均通过。未追加真实模型调用或执行部署。
+
+合并验证证据位于 `.evidence/main-merge-20261213/`；清理前将功能工作树的证据和生成产物归档到主目录 `.evidence/worktree-cleanup-20261213/`。主目录已有的五个已修改文件及未跟踪文件保持未提交，不混入合并。两条已合并功能分支及对应干净工作树为本次清理目标；历史验收工作树含两份未跟踪日志，继续保留。代码同步目标为 `origin/main`，实际提交和清理结果以本次 Git 回执为准。
+
 ## 液态玻璃局部 UI 优化（2026-12-07）
 
 按用户已批准方案完成设计、前端实施、路由隔离修复及移动端触控 `≥44px` 收尾，当前状态：**需求 `FROZEN`、实现 `IMPLEMENTED`、验证 `VERIFIED（受控前端范围）`**（22 项单测、38 项浏览器检查、五宽度与44px触控复验通过；Git 提交／推送由父代理执行）。设计、计划与验证记录见 [方案设计](phase/2026-12-07-liquid-glass-ui/PROPOSED_DESIGN.md)、[实施计划](phase/2026-12-07-liquid-glass-ui/IMPLEMENTATION_PLAN.md) 与 [验收记录](phase/2026-12-07-liquid-glass-ui/VERIFICATION.md)。
@@ -10,6 +18,33 @@
   - **父代理已确认实测（路由隔离修复后、44px 收尾前）**：`yarn --cwd ai-code-frontend test` `22/22`（`.evidence/liquid-glass-ui-20261207/final-unit.log`）、`yarn build`（`final-build.log`）、新增/修改前端文件 `eslint` `0` 错误 `0` 警告（`final-eslint.log`）；主 `scripts/verify-liquid-glass-ui.mjs` `12/12` 通过（`final-browser.log`、`final-browser/browser-results.json`）；最小路由隔离复现 `.evidence/liquid-glass-ui-20261207/route-isolation-check.mjs` 重跑通过（`final-route-isolation.log`、`final-route-isolation/route-isolation-result.json`，保留原失败证据未覆盖）；知识库当前浅色回归 `.evidence/liquid-glass-ui-20261207/verify-knowledge-current-theme.mjs` `18/18` 通过（`final-knowledge-current-theme.log`，保留原 `scripts/verify-knowledge-ui.mjs` 暗色历史等待未改，仅在验证副本替换为 `colorScheme === 'light'`）；工作台既有行为回归 `.evidence/liquid-glass-ui-20261207/workbench-regression.mjs` `8/8` 通过（`final-workbench-regression.log`、`workbench-regression/workbench-regression.json`）；五宽度补充检查 `.evidence/liquid-glass-ui-20261207/supplementary-check.mjs` 验证 `1440/1024/834/390/320` 无横向溢出且底板几何误差 `0px`（`supplementary-result.json`，定位出 834/390/320px 触控高度为 `36px`）；父代理已查看 `home-desktop`、`workbench-desktop`、`workbench-mobile`、`workbench-320px` 与部署成功等截图，布局清晰。全部浏览器检查均为真实 Chrome（`/Users/daiyifei/Documents/code/llms/xiuxian-game/node_modules/playwright/index.mjs`）+ 受控 API，未做真实供应商、后端或部署测试。
   - **触控 44px 收尾与子代理自检**：已完成 `GlassSegmented.vue` 窄屏/触控 `min-height: 44px` 与 `scripts/verify-liquid-glass-ui.mjs` 手机三按钮 `boundingBox.height >= 44` 断言；子代理已自检单测 `22/22`、变动文件 `eslint`（`0` 错误 `0` 警告）、`prettier`、`yarn build`、`verify-liquid-glass-ui.mjs` `12/12`（`.evidence/liquid-glass-ui-20261207/subagent-touch-browser/browser-results.json`）及 `supplementary-check.mjs`（834/390/320px `touchTargets` 均为 `44px`，`.evidence/liquid-glass-ui-20261207/subagent-touch-supplementary/supplementary-result.json`）。
   - **最终复验与交付**：**触控44px收尾已通过父代理最终复验**；最终类型/构建、22项单测、38项受控浏览器检查、ESLint及格式检查均通过，日志与摘要见 `.evidence/liquid-glass-ui-20261207/final-verification-summary.json`；由父代理按长期授权将当前分支 `t3/liquid-glass-ui-optimization` 提交并推送至 `origin/t3/liquid-glass-ui-optimization`（设 upstream 并核对完整哈希；不建 PR、不部署、不合并覆盖 `origin/main` 提交 `f6063d6eed28b2c1e7c7415f5c5be01fcd54133b`），实际同步结果以父代理最终回复及 Git 历史为准。
+## 性能与可靠性整治（2026-12-07）
+
+2026-12-07 用户已决定 S1 安全隔离另立阶段，并批准 S2 六个固定样本、全批次最多 24 次真实模型请求、单次最多 4096 输出 Token、总时限 600 秒。唯一真实页面批次已执行，24 次用尽后停止，含编译和清理约 139.17 秒；原固定规则 2 通过、3 未通过、1 额度停止。三个具体产物的 27 项离线交互复查通过，原判定、断言及产物未改写，补查模型调用为 0。完整条件、用量和边界见 [S2 实测](phase/2026-12-07-engineering-hardening/S2_REAL_MEASUREMENT.md)。以下“待决定／未调用”记录保留其此前阶段含义，当前授权和结果以本段及最新验收为准。
+
+本轮新增显式思考配置的实际 HTTP／SSE 参数检查和跨供应商共用预算测试；默认 Maven 350 通过、52 条件跳过，当前受控知识关闭页面 12 业务／6 恢复及知识开启 12 场景均通过，生产 JAR 打包通过。S2 的质量失败仍单列，不能以常规回归全绿改写；没有真实优化前配对基线，整体 100 倍尚未证明。批准的付费预算已用尽，未追加调用或部署。
+
+S2 实现与结果 `75b02024a2ab1e934ab923d9b96be83fbf4fc734` 已同步 `origin/main` 并核对完整哈希。独立测试实例已关闭，原始报告、产物与源码归档保留；同步回执另行提交，整体仍为 PARTIAL。
+
+继续补齐知识开启的 12 条实际页面路径：使用新的独立库、真实知识存储／选择／来源接口、实际生成／构建与浏览器；资料发布及查询／向量／生成返回受控，生产代码与默认评测约束未改。开启 12 条和关闭 12 条业务／6 项恢复全部通过，逐组产物及业务断言相同，矩阵现有完整 24 组合的受控真实浏览器交付证据。真实供应商、实际入库与语义相关性仍单列，未将本组结果充当性能提速结论。
+
+矩阵补验 `d27313ad03904e93862a40f0442ec92a3e4394ee` 已同步 `origin/main` 并核对完整哈希。最新默认 Maven 348 通过、51 条件跳过，独立实例已关闭，普通评测库表结构未改变；未部署。S1／S2 仍等待已有问题的答复，整体目标保持未完成。
+
+继续复现并修复同一工作台执行 A → B → A 时旧详情／历史响应覆盖新内容的问题，复用已有页面轮次检查并保护旧请求的加载清理。两项浏览器复现失败后转为通过；完整页面类现为 7 项通过，涵盖 12 条业务和 6 项恢复检查。最新默认后端为 348 通过、51 条件跳过；前端 27 项、类型／构建与专项 lint 通过。该追加修复不改写此前性能样本，证据与后续同步见阶段验收。
+
+导航修复 `e573214caa9f85b5868e8e8fa76ea244f17fac85` 已同步 `origin/main` 并核对完整哈希；追踪工作台浏览器 1 项及生产 JAR 打包通过，独立测试实例已关闭。原始五项要求的完成审查见验收末尾：整体目标未完成，S1／S2 仍待已发出问题的答复。
+
+追加完成 24 组合证据表、创建需求上限与 Unicode 名称修复、首次任务和首页动画并行。独立审查发现的导航丢失拒绝结果、跨标签页暂存旧值均已补复现并修复；真实页面 12 条业务路径及 4 项恢复检查通过。相同受控环境下，首次任务请求从约 862～878 毫秒提前到 21～24 毫秒；六条新建页面总耗时单次样本为 1.21～2.21 倍，修改样本有升有降，不能宣称稳定或真实供应商提速。最新后端默认 348 通过、50 跳过，另有隔离数据库／浏览器 35 通过；前端 27 项、类型／构建／专项 lint 与比较脚本 3 项通过。逐场景和验证边界见[页面计时](phase/2026-12-07-engineering-hardening/UI_MEASUREMENT.md)、[矩阵](phase/2026-12-07-engineering-hardening/GENERATION_MATRIX.md)和[验收](phase/2026-12-07-engineering-hardening/VERIFICATION.md)。S1／S2 已有问题继续等待用户决定，整体保持 PARTIAL。
+
+本轮增量 `bb2511a4cc77542bd75d42affd84f0b1429cf849` 已正常同步 `origin/main` 并核对完整哈希；生产 JAR 打包通过，独立测试 MySQL 56085 已关闭，未部署或修改业务库。提交后的回执更新单独同步，不重写受测样本。
+
+用户已批准按六阶段实施，主指标为提交需求到可用预览的总耗时。阶段范围、架构取舍、边界与验证入口见[阶段目录](phase/2026-12-07-engineering-hardening/README.md)。保持现有技术栈、功能及接口兼容；修复提示词中的 Vue 插值被误当模板、同秒历史分页、重复用户查询、HTTP 客户端冲突、关闭补记竞态、快照乱序和文件链接边界；优化缓冲、原子校验、质检遍历与预览资源读取，清理未调用私有实现并拆出消息渲染。
+
+上一轮最终 339 项默认回归及 35 项隔离数据库／浏览器检查通过，覆盖真实独立 MySQL／Redis、受控模型、Vue 构建和 Chrome；前端 22 项、类型／生产构建及专项 lint 通过，性能比较脚本 3 项通过。固定 10000 片段、290000 字符的局部任务处理中位数 790.88 → 432.99 毫秒，约 1.83 倍，输出摘要一致；不含模型、构建或浏览器，不代表真实生成端到端提速，更不宣称达到 100 倍。
+
+普通 Maven 测试已改为外部环境显式开启：最终 339 项通过、45 项跳过；另有 35 项隔离数据库／浏览器检查通过，跳过不是通过。完整 CLI 的 24 条受控评测符合预期，生产 JAR 打包通过；质检夹具正文从 46281 降到 1904 字符，减少约 95.9%，不等同于 Token 或耗时下降。业务库、正在运行的服务及付费供应商未被修改或调用。安全隔离及真实供应商验收预算仍待用户决定；核对远端 main 仍为开工提交后，按长期授权同步 origin/main，未部署。进度与最终结果以[验收记录](phase/2026-12-07-engineering-hardening/VERIFICATION.md)持续更新。
+
+实现 `5fe4f26fa3f8ce1841dc98b0282476f4e1b89e49` 已正常推送 origin/main 并核对完整哈希。提交后干净源码再次完成 24 条 CLI，记录可恢复源码且继续退出 0；本轮临时数据库已关闭。阶段状态 RELEASED（代码同步），整体验证仍为 PARTIAL，安全隔离与真实模型耗时未执行。
 
 ## 全站暗色与视觉收敛（2026-11-08）
 

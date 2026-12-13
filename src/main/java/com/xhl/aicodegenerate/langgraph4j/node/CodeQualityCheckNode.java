@@ -1,6 +1,5 @@
 package com.xhl.aicodegenerate.langgraph4j.node;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import com.xhl.aicodegenerate.langgraph4j.ai.CodeQualityCheckService;
 import com.xhl.aicodegenerate.langgraph4j.model.QualityResult;
@@ -12,10 +11,14 @@ import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.bsc.langgraph4j.prebuilt.MessagesState;
 import org.springframework.stereotype.Component;
 
-import java.io.File;
-import java.util.Arrays;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Set;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
 
@@ -26,9 +29,11 @@ import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
 @Component
 public class CodeQualityCheckNode {
 
-    private static final List<String> CODE_EXTENSIONS = Arrays.asList(
+    private static final List<String> CODE_EXTENSIONS = List.of(
             ".html", ".htm", ".css", ".js", ".json", ".vue", ".ts", ".jsx", ".tsx"
     );
+    // 锁文件由真实 npm 安装和构建处理，不重复将依赖树发送给质检模型。
+    private static final Set<String> DEPENDENCY_LOCK_FILES = Set.of("package-lock.json", "npm-shrinkwrap.json");
 
     public static AsyncNodeAction<MessagesState<String>> create() {
         return node_async(state -> {
@@ -85,44 +90,33 @@ public class CodeQualityCheckNode {
     }
 
     public static String readAndConcatenateCodeFiles(String codeDir) {
-        if (StrUtil.isBlank(codeDir)) {
-            return "";
-        }
-        File directory = new File(codeDir);
-        if (!directory.exists() || !directory.isDirectory()) {
-            log.warn("代码目录不存在或不是目录: {}", codeDir);
-            return "";
-        }
-        StringBuilder codeContent = new StringBuilder("# 项目文件结构和代码内容\n\n");
-        AtomicInteger codeFileCount = new AtomicInteger();
-        FileUtil.walkFiles(directory, file -> {
-            if (shouldSkipFile(file, directory) || !isCodeFile(file)) {
-                return;
+        if (StrUtil.isBlank(codeDir)) return "";
+        Path root = Path.of(codeDir);
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return "";
+        List<Path> sources = new ArrayList<>();
+        Set<String> excluded = Set.of("node_modules", "dist", "target", ".git");
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    return !dir.equals(root) && excluded.contains(dir.getFileName().toString())
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (attrs.isRegularFile() && !name.startsWith(".") && !DEPENDENCY_LOCK_FILES.contains(name)
+                            && CODE_EXTENSIONS.stream().anyMatch(name::endsWith)) sources.add(file);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            if (sources.isEmpty()) return "";
+            StringBuilder content = new StringBuilder("# 项目文件结构和代码内容\n\n");
+            for (Path file : sources.stream().sorted().toList()) {
+                content.append("## 文件: ").append(root.relativize(file)).append("\n\n")
+                        .append(Files.readString(file)).append("\n\n");
             }
-            codeFileCount.incrementAndGet();
-            String relativePath = FileUtil.subPath(directory.getAbsolutePath(), file.getAbsolutePath());
-            codeContent.append("## 文件: ").append(relativePath).append("\n\n");
-            codeContent.append(FileUtil.readUtf8String(file)).append("\n\n");
-        });
-        if (codeFileCount.get() == 0) {
-            return "";
+            return content.toString();
+        } catch (IOException error) {
+            throw new UncheckedIOException("无法读取待检查的源码", error);
         }
-        return codeContent.toString();
-    }
-
-    private static boolean shouldSkipFile(File file, File rootDir) {
-        if (file.getName().startsWith(".")) {
-            return true;
-        }
-        String relativePath = FileUtil.subPath(rootDir.getAbsolutePath(), file.getAbsolutePath());
-        return relativePath.contains("node_modules" + File.separator)
-                || relativePath.contains("dist" + File.separator)
-                || relativePath.contains("target" + File.separator)
-                || relativePath.contains(".git" + File.separator);
-    }
-
-    private static boolean isCodeFile(File file) {
-        String fileName = file.getName().toLowerCase();
-        return CODE_EXTENSIONS.stream().anyMatch(fileName::endsWith);
     }
 }

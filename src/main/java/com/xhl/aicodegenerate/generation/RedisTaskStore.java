@@ -30,6 +30,11 @@ public class RedisTaskStore {
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         return redis.call('PEXPIRE', KEYS[1], ARGV[2])
         """, Long.class);
+    private static final DefaultRedisScript<Long> CAN_EXECUTE = new DefaultRedisScript<>("""
+        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+        if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+        return 1
+        """, Long.class);
     private static final DefaultRedisScript<Long> SAVE = new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         local old = cjson.decode(redis.call('GET', KEYS[2]) or '{}')
@@ -89,6 +94,9 @@ public class RedisTaskStore {
     public String latest(Long app) { return redis.opsForValue().get(latestKey(app)); }
     public String published(Long app) { return redis.opsForValue().get(versionKey(app)); }
     public boolean owns(Long app, String id) { return id.equals(redis.opsForValue().get(lock(app))); }
+    public boolean canExecute(Long app, String id) {
+        return Long.valueOf(1).equals(redis.execute(CAN_EXECUTE, List.of(lock(app), stop(id)), id));
+    }
     public boolean renew(Long app, String id) {
         return Long.valueOf(1).equals(redis.execute(RENEW, List.of(lock(app)), id, String.valueOf(lease.toMillis())));
     }

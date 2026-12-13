@@ -7,6 +7,7 @@ import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.TokenStream;
 import dev.langchain4j.service.UserMessage;
+import dev.langchain4j.service.V;
 import dev.langchain4j.service.guardrail.OutputGuardrails;
 import reactor.core.publisher.Flux;
 
@@ -24,7 +25,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-html-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    HtmlCodeResult generateHtmlCode(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    HtmlCodeResult generateHtmlCode(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成 HTML 原始文本。
@@ -34,7 +36,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-html-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    String generateHtmlCodeRaw(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    String generateHtmlCodeRaw(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成 HTML 原始文本（无对话记忆）。
@@ -44,7 +47,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-html-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    String generateHtmlCodeRaw(@UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    String generateHtmlCodeRaw(@V("userMessage") String userMessage);
 
 
     /**
@@ -56,7 +60,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-multi-file-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    MultiFileCodeResult generateMultiFileCode(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    MultiFileCodeResult generateMultiFileCode(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成多文件原始文本。
@@ -66,7 +71,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-multi-file-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    String generateMultiFileCodeRaw(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    String generateMultiFileCodeRaw(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成多文件原始文本（无对话记忆）。
@@ -76,7 +82,8 @@ public interface AiCodeGeneratorService {
      */
     @SystemMessage(fromResource = "prompt/codegen-multi-file-system-prompt.txt")
     @OutputGuardrails(value = RetryOutputGuardrail.class, maxRetries = 3)
-    String generateMultiFileCodeRaw(@UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    String generateMultiFileCodeRaw(@V("userMessage") String userMessage);
 
 
     /**
@@ -87,7 +94,8 @@ public interface AiCodeGeneratorService {
      * @return 生成的代码结果
      */
     @SystemMessage(fromResource = "prompt/codegen-html-system-prompt.txt")
-    Flux<String> generateHtmlCodeStream(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    Flux<String> generateHtmlCodeStream(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成多文件代码（流式）
@@ -97,7 +105,8 @@ public interface AiCodeGeneratorService {
      * @return 生成的代码结果
      */
     @SystemMessage(fromResource = "prompt/codegen-multi-file-system-prompt.txt")
-    Flux<String> generateMultiFileCodeStream(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    Flux<String> generateMultiFileCodeStream(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
 
     /**
@@ -108,7 +117,8 @@ public interface AiCodeGeneratorService {
      * @return 生成过程的流式响应
      */
     @SystemMessage(fromResource = "prompt/codegen-vue-project-system-prompt.txt")
-    Flux<String> generateVueProjectCodeStream(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    Flux<String> generateVueProjectCodeStream(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
     /**
      * 生成 Vue 项目代码（TokenStream）
@@ -122,7 +132,8 @@ public interface AiCodeGeneratorService {
      * @return 生成过程的 TokenStream
      */
     @SystemMessage(fromResource = "prompt/codegen-vue-project-system-prompt.txt")
-    TokenStream generateVueProjectCodeTokenStream(@MemoryId AppChatMemoryId memoryId, @UserMessage String userMessage);
+    @UserMessage("{{userMessage}}")
+    TokenStream generateVueProjectCodeTokenStream(@MemoryId AppChatMemoryId memoryId, @V("userMessage") String userMessage);
 
 
 }

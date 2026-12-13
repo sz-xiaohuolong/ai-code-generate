@@ -1,6 +1,6 @@
 # 文档地图
 
-- 文档索引更新日期：`2026-12-07`
+- 文档索引更新日期：`2026-12-13`
 - 唯一导航入口：`DOCUMENT_MAP.md`
 
 本文件只作导航；需求、设计、进度与验收事实分别由对应文档维护。
@@ -19,7 +19,7 @@
 | 决策记录 | [decisions/](docs/vibe/decisions/) | [ADR-0001](docs/vibe/decisions/0001-generation-trace-storage.md) 记录追踪业务存储与独立评测证据的已批准取舍 |
 | 缺陷记录 | `docs/vibe/bugs/`（尚未建立） | 当前没有独立缺陷台账，已有修复记录见进度文档 |
 | 测试与验证证据 | `src/test/`、`.evidence/` | 适用范围与结论见阶段验收文档；原始日志与截图保留原路径 |
-| 架构与上手知识库 | [wiki/00-index.md](wiki/00-index.md) | 系统架构与快速上手说明 |
+| 架构与上手说明 | [架构摘要](docs/architecture-summary.md)、[工程约定](CLAUDE.md) | 当前可用的系统架构与开发说明 |
 
 ## Phase 阶段目录
 
@@ -27,7 +27,8 @@
 
 | 阶段 | 需求入口 | 设计、计划与验收 | 状态及边界 |
 |---|---|---|---|
-| [2026-12-07-liquid-glass-ui](docs/vibe/phase/2026-12-07-liquid-glass-ui/)：液态玻璃局部 UI 优化 | [方案设计](docs/vibe/phase/2026-12-07-liquid-glass-ui/PROPOSED_DESIGN.md) | [实施计划](docs/vibe/phase/2026-12-07-liquid-glass-ui/IMPLEMENTATION_PLAN.md)、[验收](docs/vibe/phase/2026-12-07-liquid-glass-ui/VERIFICATION.md) | 需求 FROZEN；前端 IMPLEMENTED；VERIFIED（受控前端，22 项单测、38 项浏览器检查、五宽度与44px触控复验通过）；交付分支 origin/t3/liquid-glass-ui-optimization，未部署 |
+| [2026-12-07-liquid-glass-ui](docs/vibe/phase/2026-12-07-liquid-glass-ui/)：液态玻璃局部 UI 优化 | [方案设计](docs/vibe/phase/2026-12-07-liquid-glass-ui/PROPOSED_DESIGN.md) | [实施计划](docs/vibe/phase/2026-12-07-liquid-glass-ui/IMPLEMENTATION_PLAN.md)、[验收](docs/vibe/phase/2026-12-07-liquid-glass-ui/VERIFICATION.md) | 需求 FROZEN；前端 IMPLEMENTED；VERIFIED（受控前端，22 项单测、38 项浏览器检查、五宽度与44px触控复验通过）；已在 2026-12-13 合并验证，代码同步目标 origin/main，未部署 |
+| [2026-12-07-engineering-hardening](docs/vibe/phase/2026-12-07-engineering-hardening/)：性能与可靠性整治 | [范围与六阶段](docs/vibe/phase/2026-12-07-engineering-hardening/README.md) | [架构复核](docs/vibe/phase/2026-12-07-engineering-hardening/ARCHITECTURE_REVIEW.md)、[边界覆盖](docs/vibe/phase/2026-12-07-engineering-hardening/BOUNDARIES.md)、[独立审查](docs/vibe/phase/2026-12-07-engineering-hardening/REVIEW.md)、[生成矩阵](docs/vibe/phase/2026-12-07-engineering-hardening/GENERATION_MATRIX.md)、[页面计时](docs/vibe/phase/2026-12-07-engineering-hardening/UI_MEASUREMENT.md)、[S2 真实实测](docs/vibe/phase/2026-12-07-engineering-hardening/S2_REAL_MEASUREMENT.md)、[验证入口](docs/vibe/phase/2026-12-07-engineering-hardening/TESTING.md)、[验收](docs/vibe/phase/2026-12-07-engineering-hardening/VERIFICATION.md) | 需求 FROZEN；受控 24 组合已覆盖；批准的 S2 真实批次用满 24 次，原规则 2 通过／3 未过／1 额度停止；隔离已决定另立阶段，整体 PARTIAL，没有 100 倍或真实前后配对证据 |
 | [2026-11-08-knowledge-ui](docs/vibe/phase/2026-11-08-knowledge-ui/)：知识库页面 UI | [范围与参考](docs/vibe/phase/2026-11-08-knowledge-ui/README.md) | 同一记录包含截图分析、实施与验证结果 | 仅前端 UI；受控范围 VERIFIED，18 项浏览器验收通过；RELEASED（代码同步），功能提交 bc1075a 已推送，未部署 |
 | [2026-11-07-platform-ui-beautification](docs/vibe/phase/2026-11-07-platform-ui-beautification/)：平台 UI 美化 | [范围与批准](docs/vibe/phase/2026-11-07-platform-ui-beautification/PROPOSED_DESIGN.md) | [实施计划](docs/vibe/phase/2026-11-07-platform-ui-beautification/IMPLEMENTATION_PLAN.md)、[验收](docs/vibe/phase/2026-11-07-platform-ui-beautification/VERIFICATION.md) | 需求 FROZEN、设计 IMPLEMENTED；受控前端 VERIFIED，独立复审 ship；RELEASED（代码同步），功能提交 a2d34c7 已推送，未部署 |
 | [2026-11-07-private-knowledge-generation](docs/vibe/phase/2026-11-07-private-knowledge-generation/)：个人知识库辅助代码生成 | [PRD](docs/vibe/phase/2026-11-07-private-knowledge-generation/PRD.md) | [方案设计](docs/vibe/phase/2026-11-07-private-knowledge-generation/PROPOSED_DESIGN.md) | 需求 FROZEN；工具检索方案 APPROVED；MVP 受控链路通过；已切换 BGE-M3，本机已迁移并开启试用；验收 PARTIAL，中文保留集 11/12；共享配置默认关闭 |

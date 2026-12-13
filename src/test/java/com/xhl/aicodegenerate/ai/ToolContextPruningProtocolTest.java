@@ -63,6 +63,7 @@ class ToolContextPruningProtocolTest {
         server.start();
         try {
             var model = OpenAiStreamingChatModel.builder().apiKey("local-test-key").modelName("local-model")
+                    .httpClientBuilder(dev.langchain4j.http.client.spring.restclient.SpringRestClient.builder())
                     .baseUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/v1")
                     .timeout(Duration.ofSeconds(5)).returnThinking(true).sendThinking(true, "reasoning_content")
                     .accumulateToolCallId(false).build();
@@ -109,7 +110,7 @@ class ToolContextPruningProtocolTest {
                     : AiServices.builder(AiCodeGeneratorService.class).streamingChatModel(model).chatMemoryProvider(ignored -> memory)
                             .tools(new FileWriteTool(), new FileReadTool(), new FileModifyTool()).maxToolCallingRoundTrips(20).build();
             var complete = new CompletableFuture<ChatResponse>();
-            service.generateVueProjectCodeTokenStream(id, "创建一个简洁首页")
+            service.generateVueProjectCodeTokenStream(id, "创建一个简洁首页，保留 Vue 插值 {{t.name}}")
                     .onCompleteResponse(complete::complete).onError(complete::completeExceptionally).start();
             assertEquals("生成完成", complete.get(10, TimeUnit.SECONDS).aiMessage().text());
             assertEquals(code, Files.readString(taskRoot.resolve("src/App.vue")));

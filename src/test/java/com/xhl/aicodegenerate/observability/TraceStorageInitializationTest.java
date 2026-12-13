@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.observability;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.config.JsonConfig;
 import com.xhl.aicodegenerate.controller.GenerationTraceController;
 import com.xhl.aicodegenerate.entity.User;
@@ -30,6 +32,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** 复现已有业务库未执行追踪迁移，验证诊断、幂等初始化与故障后的采集恢复。 */
+@EnabledIfSystemProperty(named = "trace.test.mysql.url", matches = ".+")
 class TraceStorageInitializationTest {
     @Test void missingTablesCanBeInitializedWithoutInventingLostHistory() throws Exception {
         String url = System.getProperty("trace.test.mysql.url");

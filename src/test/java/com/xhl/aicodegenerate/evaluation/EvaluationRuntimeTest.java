@@ -1,5 +1,7 @@
 package com.xhl.aicodegenerate.evaluation;
 
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
 import com.xhl.aicodegenerate.generation.TaskStatus;
 import com.xhl.aicodegenerate.model.dto.app.AppAddRequest;
 import dev.langchain4j.data.message.AiMessage;
@@ -23,6 +25,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 仅替换模型与外部素材边界，真实创建、路由、任务、图、保存器、历史及 Chrome 共同执行。 */
+@EnabledIfSystemProperty(named = "evaluation.test.mysql.url", matches = ".+")
 class EvaluationRuntimeTest {
     @TempDir Path temporary;
 

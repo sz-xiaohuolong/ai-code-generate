@@ -24,27 +24,8 @@ import {
   SyncOutlined,
   CloseOutlined,
 } from '@ant-design/icons-vue'
-import MarkdownIt from 'markdown-it'
-import hljs from 'highlight.js/lib/core'
-import xml from 'highlight.js/lib/languages/xml'
-import css from 'highlight.js/lib/languages/css'
-import javascript from 'highlight.js/lib/languages/javascript'
-import typescript from 'highlight.js/lib/languages/typescript'
-import json from 'highlight.js/lib/languages/json'
-import markdownLang from 'highlight.js/lib/languages/markdown'
-import 'highlight.js/styles/github-dark.css'
-
-hljs.registerLanguage('xml', xml)
-hljs.registerLanguage('html', xml)
-hljs.registerLanguage('vue', xml)
-hljs.registerLanguage('css', css)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('js', javascript)
-hljs.registerLanguage('typescript', typescript)
-hljs.registerLanguage('ts', typescript)
-hljs.registerLanguage('json', json)
-hljs.registerLanguage('markdown', markdownLang)
-hljs.registerLanguage('md', markdownLang)
+import MessageMarkdown from '@/components/MessageMarkdown.vue'
+import { oldestHistoryCursor } from '@/utils/chatHistoryCursor'
 import {
   deleteApp,
   deleteAppByAdmin,
@@ -71,7 +52,11 @@ import {
 } from '@/utils/deployState'
 import {
   nextKnowledgeRequest,
-  readKnowledgeRequest,
+  readPendingGeneration,
+  savePendingGeneration,
+  clearPendingGeneration,
+  readInitialGeneration,
+  clearInitialGeneration,
   takeFirstKnowledgeRequest,
   type KnowledgeRequest,
 } from '@/utils/knowledgeRequest'
@@ -92,6 +77,7 @@ import {
   applyTaskSnapshot,
   prepareTaskSubmission,
   isTaskActive,
+  isStaleTaskSnapshot,
   type GenerationTask,
   type TaskChatMessage,
 } from '@/utils/generationTask'
@@ -208,31 +194,6 @@ const scrollToBottom = () => {
       messagesContainerRef.value.scrollTop = messagesContainerRef.value.scrollHeight
     }
   })
-}
-
-const markdown = new MarkdownIt({
-  html: true,
-  linkify: true,
-  breaks: true,
-  typographer: true,
-  highlight(code, lang) {
-    if (lang && hljs.getLanguage(lang)) {
-      try {
-        return `<pre class="hljs"><code>${hljs.highlight(code, { language: lang }).value}</code></pre>`
-      } catch {
-        return ''
-      }
-    }
-    try {
-      return `<pre class="hljs"><code>${hljs.highlightAuto(code).value}</code></pre>`
-    } catch {
-      return ''
-    }
-  },
-})
-
-const renderMarkdown = (content: string) => {
-  return markdown.render(content || '')
 }
 
 const previewUrl = computed(() => {
@@ -353,11 +314,12 @@ const loadHistory = async (loadMore = false) => {
     isActivePageRequest(epoch, requestedAppId) && seq === historyRequestSeq
   historyLoading.value = true
   try {
-    const oldestMessage = messages.value[0]
+    const oldestMessage = oldestHistoryCursor(messages.value)
     const res = await listAppChatHistoryVoByPage({
       appId: requestedAppId as unknown as number,
       pageSize: 10,
       lastCreateTime: loadMore ? oldestMessage?.createTime : undefined,
+      lastId: loadMore ? (oldestMessage?.id as unknown as number) : undefined,
     })
     if (!isCurrentHistory()) return false
     if (res.data.code === 0 && res.data.data) {
@@ -390,6 +352,8 @@ const loadHistory = async (loadMore = false) => {
 }
 
 const closeStream = () => {
+  if (recoveryTimer) clearTimeout(recoveryTimer)
+  recoveryTimer = undefined
   if (eventSource) {
     eventSource.close()
     eventSource = null
@@ -399,7 +363,7 @@ const closeStream = () => {
 const receiveTask = (task: GenerationTask, expectedEpoch = hydrationEpoch) => {
   if (!isActivePageRequest(expectedEpoch, String(task.appId))) return
   const previous = activeTask.value
-  if (previous?.id === task.id && previous.revision > task.revision) return
+  if (isStaleTaskSnapshot(previous, task)) return
   activeTask.value = task
   applyTaskSnapshot(messages.value, task)
   generating.value = isTaskActive(task.status)
@@ -421,33 +385,32 @@ const receiveTask = (task: GenerationTask, expectedEpoch = hydrationEpoch) => {
 const subscribeTask = (id: string, epoch = hydrationEpoch) => {
   closeStream()
   connectionLost.value = false
-  eventSource = new EventSource(generationEventsUrl(id), { withCredentials: true })
-  eventSource.addEventListener('task-snapshot', (event: MessageEvent) => {
-    if (!isActivePageRequest(epoch)) {
-      closeStream()
-      return
-    }
+  const source = new EventSource(generationEventsUrl(id), { withCredentials: true })
+  eventSource = source
+  source.addEventListener('task-snapshot', (event: MessageEvent) => {
+    if (eventSource !== source || !isActivePageRequest(epoch)) return
     try {
       receiveTask(JSON.parse(event.data) as GenerationTask, epoch)
     } catch {
       message.error('任务状态解析失败，请刷新恢复')
     }
   })
-  eventSource.onopen = () => {
+  source.onopen = () => {
+    if (eventSource !== source || !isActivePageRequest(epoch)) return
     connectionLost.value = false
   }
-  eventSource.onerror = () => {
-    if (streamFinished || !isActivePageRequest(epoch)) return
+  source.onerror = () => {
+    if (eventSource !== source || streamFinished || !isActivePageRequest(epoch)) return
     connectionLost.value = true
     if (recoveryTimer) clearTimeout(recoveryTimer)
     recoveryTimer = setTimeout(async () => {
       if (!isActivePageRequest(epoch)) return
       try {
-        const recovered = await getGenerationTask(id)
-        if (!isActivePageRequest(epoch)) return
-        receiveTask(recovered, epoch)
+        const task = await getGenerationTask(id)
+        if (eventSource === source && isActivePageRequest(epoch)) receiveTask(task, epoch)
       } catch (error) {
-        if (isActivePageRequest(epoch) && error instanceof TaskApiError) closeStream()
+        if (eventSource === source && isActivePageRequest(epoch) && error instanceof TaskApiError)
+          closeStream()
       }
     }, 1000)
   }
@@ -475,7 +438,7 @@ const stopGeneration = async () => {
 
 const handleRetry = (prompt?: string) => {
   if (!prompt || generating.value) return
-  const pending = readKnowledgeRequest(localStorage.getItem(`generation:pending:${appId.value}`))
+  const pending = readPendingGeneration(appId.value)
   sendMessage(prompt, pending?.prompt === prompt ? pending : undefined)
 }
 
@@ -483,6 +446,21 @@ const handleFillPrompt = (prompt?: string) => {
   if (!prompt) return
   composerRef.value?.setInputText(prompt)
   message.success('已回填提示词到输入框')
+}
+
+const reportSubmissionFailure = (error: unknown, requestId: string) => {
+  generating.value = false
+  const last = messages.value.find(
+    (item) => item.role === 'ai' && item.clientRequestId === requestId,
+  )
+  if (last) {
+    last.stage = 'error'
+    last.errorMessage = error instanceof Error ? error.message : '创建任务失败，请重试'
+  }
+  if (error instanceof TaskApiError) clearPendingGeneration(appId.value, requestId)
+  message.error(
+    error instanceof TaskApiError ? error.message : '请求结果尚未确认，重试会复用同一请求标识',
+  )
 }
 
 const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
@@ -497,12 +475,11 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
   }
   const requestedAppId = appId.value
   const epoch = hydrationEpoch
-  const pendingKey = `generation:pending:${requestedAppId}`
-  const pending = readKnowledgeRequest(localStorage.getItem(pendingKey))
+  const pending = readPendingGeneration(requestedAppId)
   const submission =
     recovery || nextKnowledgeRequest(pending, content, useKnowledge.value, crypto.randomUUID())
   const requestId = submission.id
-  localStorage.setItem(pendingKey, JSON.stringify(submission))
+  savePendingGeneration(requestedAppId, submission)
   prepareTaskSubmission(messages.value, content, requestId)
   generating.value = true
   streamFinished = false
@@ -515,24 +492,13 @@ const sendMessage = async (value?: string, recovery?: KnowledgeRequest) => {
       submission.useKnowledge,
     )
     if (!isActivePageRequest(epoch, requestedAppId)) return false
-    localStorage.removeItem(pendingKey)
+    clearPendingGeneration(requestedAppId, requestId)
     receiveTask(task, epoch)
     if (isTaskActive(task.status)) subscribeTask(task.id, epoch)
     return true
   } catch (error) {
     if (!isActivePageRequest(epoch, requestedAppId)) return false
-    generating.value = false
-    const last = messages.value.find(
-      (item) => item.role === 'ai' && item.clientRequestId === requestId,
-    )
-    if (last) {
-      last.stage = 'error'
-      last.errorMessage = error instanceof Error ? error.message : '创建任务失败，请重试'
-    }
-    if (error instanceof TaskApiError) localStorage.removeItem(pendingKey)
-    message.error(
-      error instanceof TaskApiError ? error.message : '请求结果尚未确认，重试会复用同一请求标识',
-    )
+    reportSubmissionFailure(error, requestId)
     return false
   }
 }
@@ -812,6 +778,7 @@ const hydratePage = async () => {
   tracePanelVisible.value = false
   deleting.value = false
   exitEditMode()
+  const initial = readInitialGeneration(currentAppId)
   useKnowledge.value = takeFirstKnowledgeRequest(currentAppId) ?? false
   closeStream()
   if (recoveryTimer) {
@@ -832,19 +799,28 @@ const hydratePage = async () => {
     const current = await getCurrentGenerationTask(currentAppId)
     if (!currentPage()) return
     previewVisible.value = current.previewAvailable
-    const saved = readKnowledgeRequest(localStorage.getItem(`generation:pending:${currentAppId}`))
+    const saved = readPendingGeneration(currentAppId)
     if (current.task) {
       receiveTask(current.task, epoch)
-      const pendingKey = `generation:pending:${currentAppId}`
-      try {
-        const pending = JSON.parse(localStorage.getItem(pendingKey) || 'null')
-        if (pending?.id === current.task.clientRequestId) localStorage.removeItem(pendingKey)
-      } catch {
-        localStorage.removeItem(pendingKey)
-      }
+      clearPendingGeneration(currentAppId, current.task.clientRequestId)
+      clearInitialGeneration(currentAppId, current.task.clientRequestId)
       if (isTaskActive(current.task.status)) subscribeTask(current.task.id, epoch)
       else if (saved && saved.id !== current.task.clientRequestId)
         await sendMessage(saved.prompt, saved)
+    } else if (initial) {
+      prepareTaskSubmission(messages.value, initial.submission.prompt, initial.submission.id)
+      generating.value = true
+      streamFinished = false
+      const result = await initial.result
+      if (!currentPage()) return
+      if ('task' in result) {
+        clearPendingGeneration(appId.value, initial.submission.id)
+        receiveTask(result.task)
+        if (isTaskActive(result.task.status)) subscribeTask(result.task.id)
+      } else {
+        reportSubmissionFailure(result.error, initial.submission.id)
+      }
+      clearInitialGeneration(appId.value, initial.submission.id)
     } else if (saved) {
       await sendMessage(saved.prompt, saved)
     } else if (historyLoaded && messages.value.length === 0 && appInfo.value.initPrompt) {
@@ -1226,7 +1202,7 @@ onBeforeUnmount(() => {
                     终止
                   </button>
                 </div>
-                <div class="markdown-body" v-html="renderMarkdown(item.content)" />
+                <MessageMarkdown :content="item.content" />
               </template>
 
               <!-- 普通用户输入 -->

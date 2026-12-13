@@ -1,11 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyTaskSnapshot, isTaskActive, type GenerationTask, type TaskChatMessage } from '../src/utils/generationTask.ts'
+import { applyTaskSnapshot, isTaskActive, isStaleTaskSnapshot, type GenerationTask, type TaskChatMessage } from '../src/utils/generationTask.ts'
 
 const task = (status: GenerationTask['status']): GenerationTask => ({
   id: 'task-1', appId: 1, clientRequestId: 'request-1', prompt: '生成作品集', status,
   stage: '项目构建', message: '正在构建', output: '已生成内容', revision: 1,
   previewAvailable: true, steps: [],
+})
+
+test('快照按数值版本比较，终态和较新任务不会被迟到响应回退', () => {
+  const current = { ...task('RUNNING'), revision: '10' as unknown as number, createdAt: 200 }
+  assert.equal(isStaleTaskSnapshot(current, { ...task('RUNNING'), revision: '9' as unknown as number }), true)
+  assert.equal(isStaleTaskSnapshot(current, { ...task('RUNNING'), revision: 11 }), false)
+  assert.equal(isStaleTaskSnapshot(task('SUCCEEDED'), { ...task('RUNNING'), revision: 2 }), true)
+  assert.equal(isStaleTaskSnapshot(current, { ...task('SUCCEEDED'), id: '旧任务', createdAt: 100 }), true)
+  assert.equal(isStaleTaskSnapshot(current, { ...task('RUNNING'), id: '新任务', createdAt: 300 }), false)
 })
 
 test('恢复同一任务时替换聚合输出，不重复追加聊天', () => {

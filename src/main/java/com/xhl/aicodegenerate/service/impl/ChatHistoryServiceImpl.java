@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.time.LocalDateTime;
 import java.util.stream.Collectors;
 
 /**
@@ -123,8 +124,20 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
                 .eq("appId", appId)
                 .eq("userId", userId)
                 .like("message", message);
-        if (chatHistoryQueryRequest.getLastCreateTime() != null) {
-            queryWrapper.lt("createTime", chatHistoryQueryRequest.getLastCreateTime());
+        LocalDateTime cursorTime = chatHistoryQueryRequest.getLastCreateTime();
+        Long cursorId = chatHistoryQueryRequest.getLastId();
+        ThrowUtils.throwIf(cursorId != null && (cursorId <= 0 || cursorTime == null),
+                ErrorCode.PARAMS_ERROR, "消息游标必须包含有效的创建时间和主键");
+        if (cursorTime != null) {
+            if (cursorId == null) {
+                queryWrapper.lt("createTime", cursorTime);
+            } else {
+                queryWrapper.and(cursor -> {
+                    cursor.lt("createTime", cursorTime).or(sameTime -> {
+                        sameTime.eq("createTime", cursorTime).lt("id", cursorId);
+                    });
+                });
+            }
         }
         if (StrUtil.isNotBlank(sortField) && ALLOWED_SORT_FIELDS.contains(sortField)) {
             queryWrapper.orderBy(sortField, "ascend".equals(sortOrder));
@@ -145,7 +158,8 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
         Long appId = chatHistoryQueryRequest.getAppId();
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR, "应用 id 不能为空");
         int pageSize = chatHistoryQueryRequest.getPageSize();
-        ThrowUtils.throwIf(pageSize > APP_CHAT_HISTORY_PAGE_SIZE, ErrorCode.PARAMS_ERROR, "每次最多加载 10 条");
+        ThrowUtils.throwIf(pageSize < 1 || pageSize > APP_CHAT_HISTORY_PAGE_SIZE,
+                ErrorCode.PARAMS_ERROR, "每次加载条数必须为 1 到 10");
         App app = appMapper.selectOneByQuery(QueryWrapper.create().eq("id", appId));
         ThrowUtils.throwIf(app == null, ErrorCode.NOT_FOUND_ERROR);
         checkAppChatHistoryAuth(app, loginUser);

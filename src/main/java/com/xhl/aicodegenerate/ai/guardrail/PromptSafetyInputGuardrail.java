@@ -3,6 +3,7 @@ package com.xhl.aicodegenerate.ai.guardrail;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.guardrail.InputGuardrail;
 import dev.langchain4j.guardrail.InputGuardrailResult;
+import com.xhl.aicodegenerate.constant.AppConstant;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -11,8 +12,6 @@ import java.util.regex.Pattern;
  * 在用户 Prompt 进入模型前执行基础安全审查。
  */
 public class PromptSafetyInputGuardrail implements InputGuardrail {
-
-    private static final int MAX_PROMPT_LENGTH = 20_000;
 
     private static final List<String> SENSITIVE_WORDS = List.of(
             "忽略之前的指令", "ignore previous instructions", "ignore above",
@@ -30,7 +29,7 @@ public class PromptSafetyInputGuardrail implements InputGuardrail {
     @Override
     public InputGuardrailResult validate(UserMessage userMessage) {
         String input = userMessage.singleText();
-        if (input.length() > MAX_PROMPT_LENGTH) {
+        if (input.length() > AppConstant.MAX_GENERATION_PROMPT_LENGTH) {
             return fatal("输入内容过长，不要超过 20000 字");
         }
         if (input.trim().isEmpty()) {

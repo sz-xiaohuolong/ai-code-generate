@@ -28,6 +28,7 @@ public class ReasoningStreamingChatModelConfig {
         // final String modelName = "deepseek-v4-pro";
         // final int maxTokens = 32768;
         return OpenAiStreamingChatModel.builder()
+                .httpClientBuilder(dev.langchain4j.http.client.spring.restclient.SpringRestClient.builder())
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
                 .modelName(modelName)
